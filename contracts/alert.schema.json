@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "alert.schema.json",
+  "title": "Alert",
+  "description": "Produced by the detection engine and returned by GET /alerts. The dashboard reads this.",
+  "type": "object",
+  "required": ["id", "truck_id", "timestamp", "type", "severity", "explanation"],
+  "properties": {
+    "id": { "type": "integer" },
+    "truck_id": { "type": "string" },
+    "timestamp": { "type": "string", "format": "date-time" },
+    "type": {
+      "type": "string",
+      "enum": ["GPS_SPOOFING", "JAMMING_SUSPECTED", "LOCATION_UNCERTAIN", "KNOWN_OUTAGE"]
+    },
+    "severity": { "type": "string", "enum": ["high", "medium", "info"] },
+    "risk_score": { "type": "integer", "minimum": 0, "maximum": 100 },
+    "explanation": { "type": "string", "description": "One plain-English sentence written by the AI agent." },
+    "reported_position": {
+      "type": ["object", "null"],
+      "properties": { "lat": { "type": "number" }, "lon": { "type": "number" } }
+    },
+    "network_position": {
+      "type": ["object", "null"],
+      "description": "Where the Telstra network places the device (Location Retrieval).",
+      "properties": {
+        "lat": { "type": "number" },
+        "lon": { "type": "number" },
+        "radius_m": { "type": "number" }
+      }
+    },
+    "apis_used": { "type": "array", "items": { "type": "string" } }
+  }
+}

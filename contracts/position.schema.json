@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "position.schema.json",
+  "title": "Position report",
+  "description": "Sent by a truck tracker (or the simulator) to POST /positions on every tick.",
+  "type": "object",
+  "required": ["truck_id", "device_phone", "timestamp", "connected"],
+  "properties": {
+    "truck_id": { "type": "string", "examples": ["TRK-001"] },
+    "device_phone": {
+      "type": "string",
+      "description": "MSISDN of the tracker SIM, used to query the Telstra network APIs.",
+      "examples": ["+61400000001"]
+    },
+    "timestamp": { "type": "string", "format": "date-time" },
+    "connected": {
+      "type": "boolean",
+      "description": "false when the tracker has dropped off the network (Loss of Connectivity event)."
+    },
+    "lat": { "type": ["number", "null"], "description": "GPS latitude reported by the tracker. Null when disconnected." },
+    "lon": { "type": ["number", "null"], "description": "GPS longitude reported by the tracker. Null when disconnected." },
+    "postcode": { "type": "string", "description": "Postcode of the current area, used for outage lookups.", "examples": ["2430"] },
+    "_mock": {
+      "type": "object",
+      "description": "Simulator only. Tells the mocked Telstra client what the network 'really' sees. Ignored when TELSTRA_MODE=sandbox.",
+      "properties": {
+        "network_lat": { "type": "number" },
+        "network_lon": { "type": "number" },
+        "outage_in_area": { "type": "boolean" }
+      }
+    }
+  }
+}

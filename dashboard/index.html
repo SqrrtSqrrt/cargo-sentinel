@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CargoSentinel</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, Segoe UI, Helvetica, Arial, sans-serif; color: #2c2c2a; background: #f7f6f2; display: grid; grid-template-columns: 1fr 380px; height: 100vh; }
+    #map { height: 100vh; }
+    aside { overflow-y: auto; padding: 20px; border-left: 1px solid #ddd; background: #fff; }
+    h1 { font-size: 20px; font-weight: 500; margin: 0 0 4px; }
+    .sub { color: #777; font-size: 13px; margin-bottom: 16px; }
+    .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 20px; }
+    .stat { background: #f7f6f2; border-radius: 8px; padding: 10px; }
+    .stat b { display: block; font-size: 22px; font-weight: 500; }
+    .stat span { font-size: 12px; color: #777; }
+    .alert { border-left: 3px solid #888; padding: 8px 10px; margin-bottom: 10px; background: #fafafa; font-size: 13px; }
+    .alert.high { border-color: #e24b4a; background: #fcebeb; }
+    .alert.medium { border-color: #ba7517; background: #faeeda; }
+    .alert.info { border-color: #378add; background: #e6f1fb; }
+    .alert .meta { font-size: 11px; color: #777; margin-top: 4px; }
+    .empty { color: #999; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <aside>
+    <h1>CargoSentinel</h1>
+    <div class="sub">Live fleet integrity, Brisbane to Sydney</div>
+    <div class="stats">
+      <div class="stat"><b id="s-trucks">0</b><span>trucks tracked</span></div>
+      <div class="stat"><b id="s-alerts">0</b><span>alerts raised</span></div>
+      <div class="stat"><b id="s-losses">0</b><span>signal drops</span></div>
+      <div class="stat"><b id="s-avoided">0</b><span>false alarms avoided</span></div>
+    </div>
+    <div id="alerts"><div class="empty">No alerts yet. Start the simulator.</div></div>
+  </aside>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    const API = new URLSearchParams(location.search).get("api") || "http://localhost:8000";
+    const COLORS = { ok: "#1d9e75", GPS_SPOOFING: "#e24b4a", JAMMING_SUSPECTED: "#e24b4a", LOCATION_UNCERTAIN: "#ba7517", KNOWN_OUTAGE: "#378add" };
+
+    // The map is optional: if Leaflet fails to load, stats and alerts still update.
+    let layer = null;
+    if (window.L) {
+      const map = L.map("map").setView([-30.6, 152.8], 6);
+      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { attribution: "© OpenStreetMap" }).addTo(map);
+      layer = L.layerGroup().addTo(map);
+    }
+
+    async function refresh() {
+      try {
+        const [trucks, alerts, stats] = await Promise.all(
+          ["/trucks", "/alerts", "/stats"].map(p => fetch(API + p).then(r => r.json()))
+        );
+        drawTrucks(trucks);
+        drawAlerts(alerts);
+        document.getElementById("s-trucks").textContent = trucks.length;
+        document.getElementById("s-alerts").textContent = stats.alerts_raised;
+        document.getElementById("s-losses").textContent = stats.signal_losses;
+        document.getElementById("s-avoided").textContent = stats.false_alarms_avoided;
+      } catch (e) {
+        console.log("Backend not reachable yet", e);
+      }
+    }
+
+    function drawTrucks(trucks) {
+      if (!layer) return;
+      layer.clearLayers();
+      for (const t of trucks) {
+        const color = COLORS[t.status] || "#888";
+        if (t.lat != null) {
+          L.circleMarker([t.lat, t.lon], { radius: 8, color, fillColor: color, fillOpacity: 0.9 })
+            .bindTooltip(`${t.truck_id} (GPS)`).addTo(layer);
+        }
+        const net = t.network_position;
+        if (net) {
+          L.circle([net.lat, net.lon], { radius: net.radius_m, color, dashArray: "4 4", fillOpacity: 0.1 })
+            .bindTooltip(`${t.truck_id} (network position)`).addTo(layer);
+          if (t.lat != null) L.polyline([[t.lat, t.lon], [net.lat, net.lon]], { color, dashArray: "4 4" }).addTo(layer);
+        }
+      }
+    }
+
+    function drawAlerts(alerts) {
+      const box = document.getElementById("alerts");
+      if (!alerts.length) return;
+      box.innerHTML = alerts.map(a => `
+        <div class="alert ${a.severity}">
+          <b>${a.truck_id}</b> · ${a.type.replaceAll("_", " ").toLowerCase()} · risk ${a.risk_score}
+          <div>${a.explanation}</div>
+          <div class="meta">${new Date(a.timestamp).toLocaleTimeString()} · ${a.apis_used.join(", ")}</div>
+        </div>`).join("");
+    }
+
+    refresh();
+    setInterval(refresh, 1000);
+  </script>
+</body>
+</html>
