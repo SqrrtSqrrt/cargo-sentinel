@@ -204,7 +204,7 @@ make help     # every available command
 ## Team
 
 - **Hugo Fantin**, Master of Cybersecurity, Griffith University (Gold Coast). Detection logic, Telstra API integration, pitch.
-- **TODO: teammate name**, network engineering student (France). Simulator, dashboard, architecture.
+- **Lucas Lachaud**, network engineering student (France). Simulator, dashboard, architecture.
 
 ## License
 
