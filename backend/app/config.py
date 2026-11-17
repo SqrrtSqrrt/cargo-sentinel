@@ -1,0 +1,68 @@
+"""Central configuration, read once from environment variables.
+
+A `.env` file at the repo root (or in backend/) is loaded automatically if
+present. Copy `.env.example` to `.env` to get started. Never commit `.env`.
+
+Environments:
+    development  local work, mocked Telstra APIs (default)
+    sandbox      local work against the real Telstra TDev sandbox
+    demo         the build used for the video and the Melbourne finale
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+try:
+    from dotenv import load_dotenv
+
+    _here = Path(__file__).resolve()
+    for candidate in (_here.parents[2] / ".env", _here.parents[1] / ".env"):
+        if candidate.exists():
+            load_dotenv(candidate, override=False)
+except ImportError:  # python-dotenv is optional at runtime
+    pass
+
+VALID_ENVS = {"development", "sandbox", "demo"}
+VALID_MODES = {"mock", "sandbox"}
+
+
+def _csv(value: str) -> list[str]:
+    return [v.strip() for v in value.split(",") if v.strip()]
+
+
+@dataclass(frozen=True)
+class Settings:
+    app_env: str = field(default_factory=lambda: os.getenv("APP_ENV", "development"))
+    log_level: str = field(default_factory=lambda: os.getenv("LOG_LEVEL", "INFO"))
+    cors_origins: list[str] = field(default_factory=lambda: _csv(os.getenv("CORS_ORIGINS", "*")))
+
+    telstra_mode: str = field(
+        default_factory=lambda: os.getenv(
+            "TELSTRA_MODE", "sandbox" if os.getenv("APP_ENV") == "sandbox" else "mock"
+        )
+    )
+    telstra_base_url: str = field(
+        default_factory=lambda: os.getenv("TELSTRA_BASE_URL", "https://tapi.telstra.com")
+    )
+    telstra_token: str = field(default_factory=lambda: os.getenv("TELSTRA_TOKEN", ""))
+
+    anthropic_api_key: str = field(default_factory=lambda: os.getenv("ANTHROPIC_API_KEY", ""))
+    anthropic_model: str = field(
+        default_factory=lambda: os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5")
+    )
+
+    def __post_init__(self) -> None:
+        if self.app_env not in VALID_ENVS:
+            raise ValueError(f"APP_ENV must be one of {sorted(VALID_ENVS)}, got {self.app_env!r}")
+        if self.telstra_mode not in VALID_MODES:
+            raise ValueError(
+                f"TELSTRA_MODE must be one of {sorted(VALID_MODES)}, got {self.telstra_mode!r}"
+            )
+        if self.telstra_mode == "sandbox" and not self.telstra_token:
+            raise ValueError("TELSTRA_MODE=sandbox needs TELSTRA_TOKEN to be set")
+
+
+settings = Settings()

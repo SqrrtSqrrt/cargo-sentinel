@@ -22,7 +22,7 @@ from __future__ import annotations
 import argparse
 import math
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import httpx
 
@@ -109,7 +109,9 @@ def build_report(truck: dict, tick: int, now: datetime, frozen: dict) -> dict:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument("--backend", default="http://localhost:8000")
     parser.add_argument("--ticks", type=int, default=60)
     parser.add_argument("--interval", type=float, default=1.0, help="seconds between ticks")
@@ -118,7 +120,7 @@ def main() -> None:
     client = httpx.Client(base_url=args.backend, timeout=10)
     client.post("/reset")
 
-    start = datetime.now(timezone.utc)
+    start = datetime.now(UTC)
     frozen: dict = {}
     for tick in range(args.ticks):
         now = start + timedelta(minutes=tick)
@@ -126,7 +128,9 @@ def main() -> None:
             res = client.post("/positions", json=build_report(truck, tick, now, frozen)).json()
             if res.get("new"):
                 a = res["alert"]
-                print(f"[tick {tick:3}] {a['severity'].upper():6} {a['type']:<20} {a['explanation']}")
+                print(
+                    f"[tick {tick:3}] {a['severity'].upper():6} {a['type']:<20} {a['explanation']}"
+                )
         time.sleep(args.interval)
 
     print("\nStats:", client.get("/stats").json())

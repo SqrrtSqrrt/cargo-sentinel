@@ -1,0 +1,37 @@
+name: Claude assistant
+
+# Mention @claude in an issue or PR comment to ask a question or request a
+# change. Claude answers in the thread and can push commits to the PR branch.
+# Needs ANTHROPIC_API_KEY (or CLAUDE_CODE_OAUTH_TOKEN) as a repo secret.
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+  issues:
+    types: [opened, assigned]
+
+jobs:
+  claude:
+    # Only repo collaborators can trigger it, so strangers can't spend the API budget.
+    if: >
+      (contains(github.event.comment.body, '@claude') || contains(github.event.issue.body, '@claude'))
+      && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'),
+                  github.event.comment.author_association || github.event.issue.author_association)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          claude_args: "--max-turns 20"

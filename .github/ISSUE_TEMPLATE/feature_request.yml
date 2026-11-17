@@ -1,0 +1,23 @@
+name: Feature or task
+description: Something to build or improve
+labels: [enhancement]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: What should it do, and why does it help the demo or the judging criteria?
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      placeholder: |
+        - [ ] ...
+        - [ ] Test added
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options: [Detection rules, Telstra client, Simulator, Dashboard, AI agent, Pitch / video, CI / tooling]

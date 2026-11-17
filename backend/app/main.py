@@ -12,9 +12,15 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from . import rules, telstra_client
+from .config import settings
 
 app = FastAPI(title="CargoSentinel", version="0.1.0")
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_methods=["GET", "POST"],
+    allow_headers=["*"],
+)
 
 # In-memory state is enough for a hackathon demo.
 trucks: dict[str, dict] = {}
@@ -28,7 +34,7 @@ _open: dict[str, str] = {}
 
 @app.get("/")
 def health():
-    return {"status": "ok", "telstra_mode": telstra_client.MODE}
+    return {"status": "ok", "env": settings.app_env, "telstra_mode": telstra_client.MODE}
 
 
 @app.post("/positions")
