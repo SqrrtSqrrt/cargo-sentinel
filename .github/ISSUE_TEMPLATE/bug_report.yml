@@ -1,0 +1,37 @@
+name: Bug report
+description: Something doesn't work as expected
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, what you got instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. make run
+        2. python simulator/simulate.py --ticks 30
+        3. ...
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options: [Detection rules, Telstra client, Simulator, Dashboard, CI / tooling, Other]
+    validations:
+      required: true
+  - type: dropdown
+    id: env
+    attributes:
+      label: APP_ENV
+      options: [development, sandbox, demo]
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Paste any error output. Remove tokens first.
+      render: shell

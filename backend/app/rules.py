@@ -7,13 +7,13 @@ matches contracts/alert.schema.json.
 
 from __future__ import annotations
 
-from . import agent, telstra_client as telstra
+from . import agent
+from . import telstra_client as telstra
 
 VERIFY_RADIUS_M = 2000
 
 
 def evaluate(pos: dict, repeat_count: int = 0) -> dict | None:
-    truck = pos["truck_id"]
     phone = pos["device_phone"]
     mock = pos.get("_mock")
 
@@ -45,7 +45,7 @@ def evaluate(pos: dict, repeat_count: int = 0) -> dict | None:
 def _alert(pos, alert_type, severity, apis, repeat_count, network=None) -> dict:
     gap_km = None
     if network and pos.get("lat") is not None:
-        gap_km = telstra._haversine_m(pos["lat"], pos["lon"], network.lat, network.lon) / 1000
+        gap_km = telstra.haversine_m(pos["lat"], pos["lon"], network.lat, network.lon) / 1000
 
     return {
         "truck_id": pos["truck_id"],
@@ -54,9 +54,13 @@ def _alert(pos, alert_type, severity, apis, repeat_count, network=None) -> dict:
         "severity": severity,
         "risk_score": agent.score(alert_type, repeat_count),
         "explanation": agent.explain(alert_type, pos["truck_id"], gap_km),
-        "reported_position": {"lat": pos["lat"], "lon": pos["lon"]} if pos.get("lat") is not None else None,
+        "reported_position": {"lat": pos["lat"], "lon": pos["lon"]}
+        if pos.get("lat") is not None
+        else None,
         "network_position": (
-            {"lat": network.lat, "lon": network.lon, "radius_m": network.radius_m} if network else None
+            {"lat": network.lat, "lon": network.lon, "radius_m": network.radius_m}
+            if network
+            else None
         ),
         "apis_used": apis,
     }

@@ -4,6 +4,11 @@
 
 # CargoSentinel
 
+[![CI](https://github.com/SqrrtSqrrt/cargo-sentinel/actions/workflows/ci.yml/badge.svg)](https://github.com/SqrrtSqrrt/cargo-sentinel/actions/workflows/ci.yml)
+[![Security](https://github.com/SqrrtSqrrt/cargo-sentinel/actions/workflows/security.yml/badge.svg)](https://github.com/SqrrtSqrrt/cargo-sentinel/actions/workflows/security.yml)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)](pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
 **Catching cargo theft that GPS trackers can't see, using what the Telstra network already knows.**
 
 Built for [Telstra IoT Fest 2026](https://telstra.brightidea.com/TIF2026).
@@ -70,48 +75,40 @@ Sample run:
 
 ## Quick start
 
-You need Python 3.10 or newer.
-
-**1. Backend**
+You need Python 3.11 or newer, and `make` (Linux, macOS, or WSL on Windows).
 
 ```bash
-cd backend
-python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-uvicorn app.main:app --reload
+make setup     # venv, dependencies, git hooks, and a .env copied from .env.example
+make run       # API on http://localhost:8000 (docs at /docs)
 ```
 
-The API runs on http://localhost:8000. Interactive docs are at http://localhost:8000/docs.
-
-**2. Dashboard**
-
-Open `dashboard/index.html` in a browser. It polls the backend every second. To point it at another backend, add `?api=http://host:port` to the URL.
-
-**3. Simulator**
-
-In a second terminal:
+Then, in two more terminals:
 
 ```bash
-cd simulator
-pip install -r requirements.txt
-python simulate.py                       # 60 ticks, one per second
-python simulate.py --ticks 120 --interval 0.3
+make dashboard   # http://localhost:8080
+make sim         # starts the trucks
 ```
 
 Watch the trucks move on the map and the alerts come in on the right.
+
+With Docker instead: `make docker-up` starts the API on port 8000 and the dashboard on port 8080. Run the simulator with `make sim`.
 
 ## Mock mode and the Telstra sandbox
 
 By default the backend runs in **mock mode**. It makes no network calls, and the Telstra answers are built from a `_mock` block the simulator attaches to each position (what the network "really" sees). That keeps the demo working offline and makes every scenario reproducible.
 
-To call the real TDev sandbox instead:
+To call the real TDev sandbox instead, set these in your `.env`:
 
 ```bash
-cp .env.example .env    # then fill in the values
-export TELSTRA_MODE=sandbox
-export TELSTRA_TOKEN=...   # generate a fresh one in the sandbox before each session
-uvicorn app.main:app --reload
+APP_ENV=sandbox
+TELSTRA_TOKEN=...   # generate a fresh one in the sandbox before each session
 ```
+
+| `APP_ENV` | Telstra APIs | Used for |
+|---|---|---|
+| `development` (default) | mocked | daily work, tests, CI |
+| `sandbox` | real TDev sandbox | checking the integration |
+| `demo` | either | the video and the finale |
 
 All Telstra calls live in `backend/app/telstra_client.py`. The request bodies follow the CAMARA specs the APIs are based on. The exact paths are marked `TODO` and need to be checked against the curl commands the sandbox generates.
 
@@ -128,7 +125,9 @@ cargo-sentinel/
 │   │   ├── main.py            FastAPI app: /positions, /trucks, /alerts, /stats, /reset
 │   │   ├── rules.py           the three detection rules
 │   │   ├── telstra_client.py  wrappers for the four Telstra APIs (mock + sandbox)
-│   │   └── agent.py           risk score and plain-English explanation
+│   │   ├── agent.py           risk score and plain-English explanation
+│   │   └── config.py          settings and environments, read from .env
+│   ├── Dockerfile
 │   └── requirements.txt
 ├── simulator/
 │   └── simulate.py            fake fleet and scripted incidents
@@ -137,8 +136,13 @@ cargo-sentinel/
 ├── contracts/
 │   ├── position.schema.json   what the simulator sends
 │   └── alert.schema.json      what the dashboard reads
-└── docs/
-    └── architecture.svg
+├── tests/                     rules, full demo run, contract checks
+├── docs/
+│   └── architecture.svg
+├── .github/                   CI, security scans, Claude review, templates
+├── docker-compose.yml
+├── Makefile                   make help lists every command
+└── CLAUDE.md                  rules for AI agents working on the repo
 ```
 
 ## Data contracts
@@ -175,9 +179,19 @@ Alert (`GET /alerts`):
 }
 ```
 
+## Development
+
+Work happens on branches and goes into `main` through pull requests. Every PR runs lint, tests on two Python versions, a Docker build, a secret scan, a dependency audit, CodeQL, and an AI code review. The details are in [CONTRIBUTING.md](CONTRIBUTING.md). Security reporting is covered in [SECURITY.md](SECURITY.md).
+
+```bash
+make check    # the same lint and tests CI runs
+make help     # every available command
+```
+
 ## Roadmap to submission (30 Nov)
 
 - [x] Architecture, data contracts, working end-to-end prototype in mock mode
+- [x] Repo tooling: environments, tests, CI, security scans, AI review
 - [ ] Get sandbox access and confirm the real endpoints for the four APIs
 - [ ] Switch `telstra_client.py` to sandbox mode and record real responses
 - [ ] Webhook endpoint for real Loss of Connectivity events

@@ -1,0 +1,37 @@
+[project]
+name = "cargo-sentinel"
+version = "0.1.0"
+description = "Catching cargo theft that GPS trackers can't see, using Telstra network APIs."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+authors = [{ name = "Hugo Fantin" }]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["backend", "simulator"]
+
+[tool.ruff.lint]
+# pycodestyle, pyflakes, isort, bugbear, pyupgrade, bandit (security), simplify
+select = ["E", "W", "F", "I", "B", "UP", "S", "SIM"]
+ignore = [
+  "S101",  # assert is fine in tests
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app", "simulate", "conftest"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S", "B"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["backend", "simulator", "tests"]
+addopts = "-q"
+
+[tool.coverage.run]
+source = ["backend/app"]

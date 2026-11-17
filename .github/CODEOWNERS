@@ -1,0 +1,7 @@
+# Owners are asked for review automatically when these paths change.
+# Add your teammate's GitHub username next to the paths they own.
+
+*                       @SqrrtSqrrt
+/backend/               @SqrrtSqrrt
+/contracts/             @SqrrtSqrrt
+/.github/               @SqrrtSqrrt
