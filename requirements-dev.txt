@@ -1,7 +1,7 @@
 -r backend/requirements.txt
 -r simulator/requirements.txt
-ruff==0.8.4
-pytest==8.3.4
-pytest-cov==6.0.0
-jsonschema==4.23.0
-pre-commit==4.0.1
+ruff==0.17.5
+pytest==9.2.0
+pytest-cov==7.1.0
+jsonschema==4.26.0
+pre-commit==4.7.0
