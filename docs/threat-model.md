@@ -102,7 +102,9 @@ row with the score back at 0.
 
 **3. Silences.** A silence starts in one of two ways:
 
-- a Loss of Connectivity event, simulated by `connected: false`;
+- a Loss of Connectivity event: the network calls `POST /events/connectivity`
+  (assumed CAMARA Device Reachability format, V8), or the simulator sends
+  `connected: false` reports;
 - the **watchdog**: no report and no event for 3 min.
 
 The Loss of Connectivity event can come late (3GPP timers default to about
@@ -169,6 +171,8 @@ alert fires.
 | Fake reports, network can't find the SIM | Medium after 2 min | Same |
 | Fake reports from another SIM, or unsigned | High, first report. Jamming after 3 min, since the real tracker is silent | Same |
 | Old reports replayed | High, first report, then jamming after 3 min | Same |
+| SIM moved to the thieves' own device during a 3-min blackout | High when the tracker reconnects (IMEI changed in Control Center) | Same |
+| Insider deactivates the tracker's SIM | High when the silence starts (SIM status in Control Center) | Same |
 | Tracker moved to another vehicle | **Never** | **Never** |
 
 **False alarms.** 20 honest trucks ran for 10 hours each, crossing the gap
@@ -193,7 +197,8 @@ and with 0.5% of fixes landing up to 2 *r* off:
 | Shielding or fake base station | Like jamming | Like jamming | Like jamming |
 | Power cut | No → like jamming (watchdog) | 4 min | Can't be told apart from jamming without a `power` signal (field reserved) |
 | Tracker on another vehicle | No → no | — | **Total** without a tamper sensor or a second tracker |
-| SIM moved to another modem | No → no | — | **Total** without a soldered eSIM or Device Swap |
+| SIM moved to another modem | No → yes, with Cisco Control Center | On reconnection or silence, otherwise within 30 min | Needs Control Center access and each truck's ICCID (V12). A soldered eSIM prevents it |
+| SIM deactivated by an insider | No → yes, with Control Center | When the silence starts | Same as above |
 | Trailer theft | No → no | — | Total without a trailer tag |
 | Forged reports | No (full bypass) → yes | First report | Signing is off unless `REPORT_SIGNING_SECRET` is set. A key extracted from one tracker forges that truck only, and the network bound still applies |
 | Replay | No → yes | First report | Low |
@@ -207,21 +212,23 @@ and with 0.5% of fixes landing up to 2 *r* off:
 ## Still to do
 
 Done since P0: report signing, the watchdog, the reachability check on
-reconnection, fleet consensus on coverage gaps, and evidence plus the network
-trail on the dashboard.
+reconnection, fleet consensus on coverage gaps, evidence plus the network
+trail on the dashboard, the Loss of Connectivity webhook and subscription,
+the IMEI and SIM status checks through Cisco Control Center, and
+`scripts/sandbox_check.py`.
 
 Not done:
 
 - **Calibration** of every threshold on real network fixes
   ([sandbox checklist](sandbox-checklist.md) V4 and V5).
-- **The Loss of Connectivity webhook** (`POST /events/connectivity`), once its
-  format is known (V8).
+- **Real events**: the webhook and Control Center have only been tested with
+  hand-written CAMARA and Cisco payloads (V8, V12).
 - **Authentication** on `/reset`, `/trucks/{id}/ack` and `/clock`.
 - **Roadmap:**
   - device-side signals: GNSS spoofing flags, RF signature to tell a jammer
     from a dead zone, last-gasp message, tamper sensor;
   - a second channel (satellite or a hidden tracker);
-  - CAMARA Device Swap and Device Reachability;
+  - CAMARA Device Swap, if Telstra offers it (it would replace the Control Center IMEI check);
   - per-cell calibration of *r*;
   - a statistical test for drift across cells, which would close the rural
     slow-drift gap.
