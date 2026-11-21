@@ -204,7 +204,7 @@ and with 0.5% of fixes landing up to 2 *r* off:
 | Replay | No → yes | First report | Low |
 | SMS reconfiguration of the tracker | No → partly (silence, odd rate) | 3 min | Medium |
 | Radio relay | No → no | — | Accepted: very sophisticated |
-| Alert fatigue | Vulnerable → reduced (score, levels) | — | Human factor |
+| Alert fatigue | Vulnerable → reduced (score, levels, playbook, escalation if nobody acknowledges) | Escalation after 5 min | Human factor |
 | Driver complicity | No → no | — | Out of scope without a door sensor |
 | Telstra API down | 500 error, report lost → degraded mode | Immediate | No checks while it lasts. `telstra_errors` is counted in /stats |
 | `/reset` and `/ack` open to anyone | Vulnerable → vulnerable | — | Needs authentication (after the hackathon) |

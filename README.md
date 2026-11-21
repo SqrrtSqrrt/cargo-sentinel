@@ -34,7 +34,7 @@ The pipeline follows the Signal → Insight → Decision → Action flow from th
 | **Signal** | A tracker sends its GPS position, or drops off the network. |
 | **Insight** | The detection engine asks the Telstra APIs where the device really is and whether the area has an outage. |
 | **Decision** | A scoring engine turns those answers into a verdict (below). An AI agent scores the risk and explains the evidence in plain English. |
-| **Action** | The dashboard shows the alert on the map with both the claimed and the network position. High-risk alerts can be pushed to the dispatcher or police. |
+| **Action** | Each alert comes with what to do now. High alerts are pushed to the dispatcher (any Slack-compatible webhook) with a map link to the network position. If nobody clicks *Acknowledge* within 5 minutes, the alert is escalated to a second channel, such as the security team or the police liaison. |
 
 ### The rules
 
@@ -130,6 +130,17 @@ TELSTRA_TOKEN=...   # generate a fresh one in the sandbox before each session
 
 All Telstra calls live in `backend/app/telstra_client.py`. The request bodies follow the CAMARA specs the APIs are based on. The exact paths are marked `TODO` and need to be checked against the curl commands the sandbox generates. [docs/sandbox-checklist.md](docs/sandbox-checklist.md) lists everything to check on the first day of sandbox access, and `python scripts/sandbox_check.py --phone +614...` runs most of it in one go. Outside mock mode the API drops any `_mock` block, so a client can't tell it what the network sees.
 
+## Action: notify, then escalate
+
+`backend/app/dispatch.py` is the last step of the pipeline:
+
+- **Playbook.** Each alert carries `actions`, a short list of what to do now. For GPS spoofing: call the driver on another channel, follow the network trail, and call the police after 5 minutes without an answer.
+- **Notify.** High alerts are posted to `DISPATCH_WEBHOOK_URL`, and medium ones too with `DISPATCH_NOTIFY_MEDIUM=true`.
+- **Escalate.** A high alert nobody acknowledges within `ESCALATE_AFTER_MIN` (default 5) is posted to `ESCALATION_WEBHOOK_URL`. The *Acknowledge* button on the dashboard (`POST /trucks/{id}/ack`) stops it. An incident that resolves itself, for example a truck that reconnects and checks out, is not escalated.
+- **Offline.** Without URLs, everything goes to the outbox (`GET /notifications`), so the demo works offline.
+
+In the simulator one tick is one minute, so with `--interval 1` the escalation comes 5 seconds after the alert.
+
 ## AI agent
 
 `backend/app/agent.py` gives each alert a risk score (0 to 100) and a one-sentence explanation for the dispatcher, followed by the evidence behind it. Repeated incidents on the same truck, and evidence well past the threshold, push the score up. Out of the box it uses templates. If `ANTHROPIC_API_KEY` is set, it asks an LLM to write the sentence and falls back to the template on any error.
@@ -140,12 +151,13 @@ All Telstra calls live in `backend/app/telstra_client.py`. The request bodies fo
 cargo-sentinel/
 ├── backend/
 │   ├── app/
-│   │   ├── main.py            FastAPI app: /positions, /trucks, /trucks/{id}/ack, /alerts, /stats, /clock, /reset
+│   │   ├── main.py            FastAPI app: /positions, /events/connectivity, /trucks, /trucks/{id}/ack, /alerts, /notifications, /stats, /clock, /reset
 │   │   ├── rules.py           the detection engine: integrity, evidence, score, silences
 │   │   ├── telstra_client.py  wrappers for the four Telstra APIs (mock + sandbox)
 │   │   ├── fleet.py           which SIM and signing key belong to which truck
 │   │   ├── coverage.py        known coverage gaps
 │   │   ├── agent.py           risk score and plain-English explanation
+│   │   ├── dispatch.py        Action: playbook, notifications, escalation
 │   │   └── config.py          settings and environments, read from .env
 │   ├── Dockerfile
 │   └── requirements.txt
