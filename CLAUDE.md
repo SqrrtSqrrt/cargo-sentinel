@@ -11,11 +11,11 @@ own view of the device. Deadline: 30 Nov 2026.
 
 ## Layout
 
-- `backend/app/rules.py`: the three detection rules. This is the core of the project.
+- `backend/app/rules.py`: the detection engine (integrity, evidence, score, silences). This is the core of the project. Thresholds are at the top; `docs/threat-model.md` explains them.
 - `backend/app/telstra_client.py`: every call to a Telstra API goes through here. Nothing else talks to Telstra.
 - `backend/app/agent.py`: risk score and plain-English explanation per alert.
 - `backend/app/config.py`: all settings come from env vars via this module. Do not call `os.getenv` elsewhere.
-- `simulator/simulate.py`: fake fleet with scripted incidents (TRK-001 to TRK-004).
+- `simulator/simulate.py`: demo fleet (TRK-001 to TRK-004), `ATTACK_TRUCKS` with their expected outcomes, and a noisy honest fleet. `tests/test_attacks.py` runs them.
 - `dashboard/index.html`: static page, no build step, no framework.
 - `contracts/*.schema.json`: the JSON shapes shared by simulator, backend and dashboard.
 

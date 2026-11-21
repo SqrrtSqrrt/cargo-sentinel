@@ -33,16 +33,21 @@ The pipeline follows the Signal → Insight → Decision → Action flow from th
 |---|---|
 | **Signal** | A tracker sends its GPS position, or drops off the network. |
 | **Insight** | The detection engine asks the Telstra APIs where the device really is and whether the area has an outage. |
-| **Decision** | Three rules turn those answers into a verdict (below). An AI agent scores the risk and writes a one-line explanation. |
+| **Decision** | A scoring engine turns those answers into a verdict (below). An AI agent scores the risk and explains the evidence in plain English. |
 | **Action** | The dashboard shows the alert on the map with both the claimed and the network position. High-risk alerts can be pushed to the dispatcher or police. |
 
-### The three rules
+### The rules
 
-1. **GPS spoofing.** The tracker is online, but Location Verification says the device is not where its GPS claims. We pull the network position with Location Retrieval and raise a high alert. A partial match gives a medium "location uncertain" warning first.
-2. **Jamming suspected.** The tracker drops off the network and Network Availability reports no outage in the area. Something local is blocking the signal. High alert, with the last network position on the map.
-3. **Known outage.** The tracker drops off inside a Telstra outage. No alert. The event is logged and counted as a false alarm avoided.
+1. **GPS spoofing.** The tracker is online, but the network places the device somewhere else. Every report earns points, scaled to the network's own accuracy (about 1 km in a city, 10 km in the bush), and the points add up per truck. A lasting mismatch gives a medium "location uncertain" warning, then a high alert once it is corroborated. A single noisy reading does neither.
+2. **Jamming suspected.** The tracker drops off the network and nothing explains it. High alert, with the last network position on the map.
+3. **Known outage or coverage gap.** The tracker drops off inside a Telstra outage, or in a known dead zone. No alert yet, but with a deadline: outage end + 15 min, or the usual time trucks take to cross the gap × 1.5. Past the deadline, it becomes rule 2.
+4. **Report integrity.** The phone number used for the network checks belongs to the truck on the server side. Reports from another SIM, replayed reports and malformed reports are rejected. Set `REPORT_SIGNING_SECRET` and every report must also be signed with the truck's own key.
+
+A tracker that goes quiet without any Loss of Connectivity event is caught by a watchdog after 3 minutes. When several trucks lose signal at the same spot, the engine treats it as a dead zone that isn't on the map yet.
 
 Rule 3 is what makes the system usable. A naive tracker platform would page someone for every signal drop. We only escalate the ones the network can't explain.
+
+Where this stops working is written down in [docs/threat-model.md](docs/threat-model.md). For example, a tracker moved to another vehicle can't be caught from the network alone, and in rural areas a lie under about 15 km raises a medium warning at most.
 
 ### Telstra APIs used
 
@@ -60,18 +65,29 @@ The simulator drives four trucks from Brisbane to Sydney along the Pacific Highw
 | Truck | Scenario | Expected result |
 |---|---|---|
 | TRK-001 | Normal trip | No alert |
-| TRK-002 | GPS spoofed from tick 15. The tracker keeps reporting the same spot while the truck keeps moving. | "Location uncertain", then "GPS spoofing" with the gap in km |
+| TRK-002 | GPS spoofed from tick 15. The tracker keeps reporting the same spot while the truck keeps moving. | "Location uncertain" at tick 17, then "GPS spoofing" at tick 18 with the gap in km |
 | TRK-003 | Signal lost from tick 25 to 34, no outage in the area | "Jamming suspected" |
 | TRK-004 | Signal lost from tick 12 to 20 inside a known Telstra outage | No alert, counted as a false alarm avoided |
 
 Sample run:
 
 ```
-[tick  12] INFO   KNOWN_OUTAGE         TRK-004 lost signal inside a known Telstra outage, so no alert was raised.
-[tick  17] MEDIUM LOCATION_UNCERTAIN   TRK-002's GPS only partly matches the network position.
-[tick  19] HIGH   GPS_SPOOFING         TRK-002 reports a GPS position the Telstra network does not confirm. The network places it about 6.0 km away.
-[tick  25] HIGH   JAMMING_SUSPECTED    TRK-003 dropped off the network and Telstra reports no outage in the area.
+[tick  12] INFO   KNOWN_OUTAGE          TRK-004 lost signal inside a known Telstra outage, so no alert was raised.
+[tick  17] MEDIUM LOCATION_UNCERTAIN    TRK-002's GPS does not fully match the network position. Evidence: The network
+                                        places the truck 3.0 km from its GPS position, where up to 1.6 km would be normal; ...
+[tick  18] HIGH   GPS_SPOOFING          TRK-002 reports a GPS position the Telstra network does not confirm. The network
+                                        places it about 4.5 km away (network accuracy ±1.5 km) ...
+[tick  25] HIGH   JAMMING_SUSPECTED     TRK-003 dropped off the network and no known outage or coverage gap explains it ...
 ```
+
+Beyond the demo, the simulator has one truck per attack in the threat model, and a fleet of honest trucks on a noisy network to count false alarms:
+
+```bash
+python simulator/simulate.py --set attacks --interval 0 --report
+python simulator/simulate.py --set honest --interval 0 --report
+```
+
+After each tick the simulator posts its clock to `POST /clock` (mock mode only), so the watchdog runs on simulated time. With `REPORT_SIGNING_SECRET` set on the backend, start the simulator with `--signing-secret` and the same value.
 
 ## Quick start
 
@@ -110,11 +126,11 @@ TELSTRA_TOKEN=...   # generate a fresh one in the sandbox before each session
 | `sandbox` | real TDev sandbox | checking the integration |
 | `demo` | either | the video and the finale |
 
-All Telstra calls live in `backend/app/telstra_client.py`. The request bodies follow the CAMARA specs the APIs are based on. The exact paths are marked `TODO` and need to be checked against the curl commands the sandbox generates.
+All Telstra calls live in `backend/app/telstra_client.py`. The request bodies follow the CAMARA specs the APIs are based on. The exact paths are marked `TODO` and need to be checked against the curl commands the sandbox generates. [docs/sandbox-checklist.md](docs/sandbox-checklist.md) lists everything to check on the first day of sandbox access. Outside mock mode the API drops any `_mock` block, so a client can't tell it what the network sees.
 
 ## AI agent
 
-`backend/app/agent.py` gives each alert a risk score (0 to 100) and a one-sentence explanation for the dispatcher. Repeated incidents on the same truck push the score up. Out of the box it uses templates. If `ANTHROPIC_API_KEY` is set, it asks an LLM to write the sentence and falls back to the template on any error.
+`backend/app/agent.py` gives each alert a risk score (0 to 100) and a one-sentence explanation for the dispatcher, followed by the evidence behind it. Repeated incidents on the same truck, and evidence well past the threshold, push the score up. Out of the box it uses templates. If `ANTHROPIC_API_KEY` is set, it asks an LLM to write the sentence and falls back to the template on any error.
 
 ## Repo layout
 
@@ -122,22 +138,27 @@ All Telstra calls live in `backend/app/telstra_client.py`. The request bodies fo
 cargo-sentinel/
 ├── backend/
 │   ├── app/
-│   │   ├── main.py            FastAPI app: /positions, /trucks, /alerts, /stats, /reset
-│   │   ├── rules.py           the three detection rules
+│   │   ├── main.py            FastAPI app: /positions, /trucks, /trucks/{id}/ack, /alerts, /stats, /clock, /reset
+│   │   ├── rules.py           the detection engine: integrity, evidence, score, silences
 │   │   ├── telstra_client.py  wrappers for the four Telstra APIs (mock + sandbox)
+│   │   ├── fleet.py           which SIM and signing key belong to which truck
+│   │   ├── coverage.py        known coverage gaps
 │   │   ├── agent.py           risk score and plain-English explanation
 │   │   └── config.py          settings and environments, read from .env
 │   ├── Dockerfile
 │   └── requirements.txt
 ├── simulator/
-│   └── simulate.py            fake fleet and scripted incidents
+│   └── simulate.py            demo fleet, attack scenarios, noisy honest fleet
 ├── dashboard/
 │   └── index.html             Leaflet map and alert feed, no build step
 ├── contracts/
 │   ├── position.schema.json   what the simulator sends
 │   └── alert.schema.json      what the dashboard reads
-├── tests/                     rules, full demo run, contract checks
+├── tests/                     rules, Telstra client, attacks, full demo run, contracts
 ├── docs/
+│   ├── threat-model.md        attacks, measured delays, limits
+│   ├── sandbox-checklist.md   what to verify in the Telstra sandbox
+│   ├── pitch-slide.md         the "limits" slide for the pitch
 │   └── architecture.svg
 ├── .github/                   CI, security scans, Claude review, templates
 ├── docker-compose.yml
@@ -171,11 +192,15 @@ Alert (`GET /alerts`):
   "truck_id": "TRK-002",
   "type": "GPS_SPOOFING",
   "severity": "high",
-  "risk_score": 95,
+  "risk_score": 97,
   "explanation": "TRK-002 reports a GPS position the Telstra network does not confirm...",
   "reported_position": { "lat": -28.11747, "lon": 153.41976 },
-  "network_position": { "lat": -28.1702, "lon": 153.4301, "radius_m": 1500 },
-  "apis_used": ["Location Verification", "Location Retrieval"]
+  "network_position": { "lat": -28.1574, "lon": 153.4276, "radius_m": 1500, "last_location_time": null },
+  "apis_used": ["Location Verification", "Location Retrieval"],
+  "evidence": [
+    { "kind": "NETWORK_MISMATCH", "points": 3, "summary": "the network places the truck 4.5 km from its GPS position, where up to 1.6 km would be normal" },
+    { "kind": "FROZEN_GPS", "points": 1, "summary": "the GPS position has not changed for 4 reports while the network position moved" }
+  ]
 }
 ```
 
@@ -194,10 +219,12 @@ make help     # every available command
 - [x] Repo tooling: environments, tests, CI, security scans, AI review
 - [ ] Get sandbox access and confirm the real endpoints for the four APIs
 - [ ] Switch `telstra_client.py` to sandbox mode and record real responses
+- [x] Watchdog for trackers that go quiet without any event
 - [ ] Webhook endpoint for real Loss of Connectivity events
 - [ ] Polish the dashboard: truck icons, trail lines, alert sound for high severity
-- [ ] More realistic scenarios: rural coverage gaps, short dropouts, tower maintenance windows
-- [ ] Measure the false alarm reduction over a longer simulated run
+- [x] More realistic scenarios: rural coverage gaps, outages, attack scenarios ([threat model](docs/threat-model.md))
+- [x] Measure false alarms over a longer simulated run (20 honest trucks × 10 h: 0 high alerts)
+- [ ] Calibrate the thresholds on real network fixes ([sandbox checklist](docs/sandbox-checklist.md) V4, V5)
 - [ ] Demo video, final architecture diagram, elevator pitch
 - [ ] Submit on Brightidea (target 27 Nov)
 
