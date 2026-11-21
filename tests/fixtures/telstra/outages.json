@@ -1,0 +1,6 @@
+{
+  "outages": [
+    { "type": "unplanned", "startTime": "2026-11-20T02:30:00Z", "endTime": "2026-11-20T04:00:00Z" },
+    { "type": "planned", "startTime": "2026-11-20T01:00:00Z" }
+  ]
+}

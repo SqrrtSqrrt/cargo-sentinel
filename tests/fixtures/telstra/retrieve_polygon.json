@@ -1,0 +1,12 @@
+{
+  "lastLocationTime": "2026-11-20T02:59:30Z",
+  "area": {
+    "areaType": "POLYGON",
+    "boundary": [
+      { "latitude": -28.00, "longitude": 153.40 },
+      { "latitude": -28.00, "longitude": 153.42 },
+      { "latitude": -28.02, "longitude": 153.42 },
+      { "latitude": -28.02, "longitude": 153.40 }
+    ]
+  }
+}

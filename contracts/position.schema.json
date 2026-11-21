@@ -2,31 +2,49 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "position.schema.json",
   "title": "Position report",
-  "description": "Sent by a truck tracker (or the simulator) to POST /positions on every tick.",
+  "description": "Sent by a truck tracker (or the simulator) to POST /positions on every tick. The API rejects reports that don't match with a 422.",
   "type": "object",
   "required": ["truck_id", "device_phone", "timestamp", "connected"],
   "properties": {
-    "truck_id": { "type": "string", "examples": ["TRK-001"] },
+    "truck_id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$", "description": "Letters, digits, - and _ only: the dashboard renders it.", "examples": ["TRK-001"] },
     "device_phone": {
       "type": "string",
-      "description": "MSISDN of the tracker SIM, used to query the Telstra network APIs.",
+      "pattern": "^\\+?[0-9]{6,15}$",
+      "description": "MSISDN of the tracker SIM. Must match the SIM registered for the truck on the server, or the report is rejected (REPORT_INTEGRITY).",
       "examples": ["+61400000001"]
     },
-    "timestamp": { "type": "string", "format": "date-time" },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "description": "With a timezone. Must not be older than the truck's previous report."
+    },
     "connected": {
       "type": "boolean",
       "description": "false when the tracker has dropped off the network (Loss of Connectivity event)."
     },
-    "lat": { "type": ["number", "null"], "description": "GPS latitude reported by the tracker. Null when disconnected." },
-    "lon": { "type": ["number", "null"], "description": "GPS longitude reported by the tracker. Null when disconnected." },
-    "postcode": { "type": "string", "description": "Postcode of the current area, used for outage lookups.", "examples": ["2430"] },
+    "lat": { "type": ["number", "null"], "minimum": -90, "maximum": 90, "description": "GPS latitude reported by the tracker. Null when disconnected or without a GPS fix." },
+    "lon": { "type": ["number", "null"], "minimum": -180, "maximum": 180, "description": "GPS longitude reported by the tracker. Null when disconnected or without a GPS fix." },
+    "postcode": { "type": "string", "maxLength": 10, "description": "Postcode of the current area, used for outage lookups.", "examples": ["2430"] },
+    "seq": { "type": "integer", "minimum": 0, "description": "Optional. Increases with every report; a repeated or lower value is rejected as a replay." },
+    "fix": { "type": "boolean", "description": "Optional. false when the GPS receiver has no fix (lat/lon are then ignored)." },
+    "power": { "type": "string", "enum": ["main", "battery", "lost"], "description": "Optional. Tracker power source. Not used by the rules yet." },
+    "sig": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "HMAC-SHA256 of the signed fields (see backend/app/fleet.py canonical()) with the truck's device key. Required when the server has REPORT_SIGNING_SECRET set."
+    },
     "_mock": {
       "type": "object",
-      "description": "Simulator only. Tells the mocked Telstra client what the network 'really' sees. Ignored when TELSTRA_MODE=sandbox.",
+      "description": "Simulator only. Tells the mocked Telstra client what the network 'really' sees. Stripped by the API when TELSTRA_MODE=sandbox.",
       "properties": {
         "network_lat": { "type": "number" },
         "network_lon": { "type": "number" },
-        "outage_in_area": { "type": "boolean" }
+        "network_radius_m": { "type": "number", "description": "Network accuracy. Defaults to 1500." },
+        "location_time": { "type": "string", "format": "date-time", "description": "When the network located the device. Defaults to now." },
+        "unable_to_locate": { "type": "boolean", "description": "The network can't locate the SIM (CAMARA 422 UNABLE_TO_LOCATE)." },
+        "outage_in_area": { "type": "boolean" },
+        "outage_start": { "type": "string", "format": "date-time" },
+        "outage_end": { "type": "string", "format": "date-time" }
       }
     }
   }

@@ -6,15 +6,38 @@ Run from the backend/ folder:
 
 from __future__ import annotations
 
+import asyncio
+import logging
+import threading
 from collections import defaultdict
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from typing import Literal
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from . import rules, telstra_client
+from . import fleet, rules, telstra_client
 from .config import settings
 
-app = FastAPI(title="CargoSentinel", version="0.1.0")
+log = logging.getLogger("cargo-sentinel")
+
+# With real trackers, how often the watchdog looks for trackers gone quiet.
+WATCHDOG_PERIOD_S = 30
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # With real devices the watchdog runs on the wall clock. In mock mode the
+    # simulator drives it through POST /clock, because its time runs faster.
+    task = asyncio.create_task(_watchdog_loop()) if telstra_client.MODE == "sandbox" else None
+    yield
+    if task:
+        task.cancel()
+
+
+app = FastAPI(title="CargoSentinel", version="0.3.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
@@ -22,14 +45,72 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# In-memory state is enough for a hackathon demo.
+
+def _aware(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        raise ValueError("timestamps need a timezone")
+    return value
+
+
+class PositionReport(BaseModel):
+    """contracts/position.schema.json, enforced. A malformed report gets a 422."""
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    # Restricted characters: the dashboard renders it as HTML.
+    truck_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    device_phone: str = Field(pattern=r"^\+?[0-9]{6,15}$")
+    timestamp: datetime
+    connected: bool
+    lat: float | None = Field(default=None, ge=-90, le=90)
+    lon: float | None = Field(default=None, ge=-180, le=180)
+    postcode: str | None = Field(default=None, max_length=10)
+    seq: int | None = Field(default=None, ge=0)
+    fix: bool | None = None
+    power: Literal["main", "battery", "lost"] | None = None
+    sig: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    mock: dict | None = Field(default=None, alias="_mock")
+
+    @model_validator(mode="after")
+    def _check(self) -> PositionReport:
+        if (self.lat is None) != (self.lon is None):
+            raise ValueError("lat and lon must both be set or both be null")
+        _aware(self.timestamp)
+        return self
+
+
+class ClockTick(BaseModel):
+    now: datetime
+
+    @model_validator(mode="after")
+    def _check(self) -> ClockTick:
+        _aware(self.now)
+        return self
+
+
+# In-memory state is enough for a hackathon demo. FastAPI runs these handlers
+# in a thread pool, so every access goes through _lock.
+_lock = threading.Lock()
 trucks: dict[str, dict] = {}
 alerts: list[dict] = []
 repeats: dict[str, int] = defaultdict(int)
-stats = {"positions": 0, "signal_losses": 0, "alerts_raised": 0, "false_alarms_avoided": 0}
+states: dict[str, rules.TruckState] = {}
+fleet_view = rules.FleetView()
+stats = {
+    "positions": 0,
+    "signal_losses": 0,
+    "alerts_raised": 0,
+    "false_alarms_avoided": 0,
+    "reports_rejected": 0,
+    "telstra_errors": 0,
+}
 
 # Only one alert of a given type per truck until the situation changes.
 _open: dict[str, str] = {}
+# Integrity alerts are tracked apart, so a forged report can't close a real incident.
+_open_integrity: set[str] = set()
+# Last answer per truck, returned again when the same report is delivered twice.
+_last_result: dict[str, dict] = {}
 
 
 @app.get("/")
@@ -38,64 +119,183 @@ def health():
 
 
 @app.post("/positions")
-def ingest(pos: dict):
+def ingest(report: PositionReport):
+    with _lock:
+        return _ingest(report)
+
+
+def _ingest(report: PositionReport) -> dict:
+    pos = report.model_dump(by_alias=True, mode="json")
+    if telstra_client.MODE != "mock":
+        pos["_mock"] = None  # never let a client tell us what the network "sees"
+    truck_id = pos["truck_id"]
+    state = states.setdefault(truck_id, rules.TruckState())
+
+    ts = rules.parse_ts(pos["timestamp"])
+    if ts == state.last_ts and truck_id in _last_result:
+        # Same report delivered twice (HTTP retry): same answer, nothing new.
+        return {**_last_result[truck_id], "new": False}
+
     stats["positions"] += 1
-    was_connected = trucks.get(pos["truck_id"], {}).get("connected", True)
-    if was_connected and not pos.get("connected", True):
+    expected = fleet.expected_phone(truck_id, pos["device_phone"])
+    now = datetime.now(UTC) if telstra_client.MODE == "sandbox" else None
+    rejection = rules.check_integrity(pos, state, expected, now, fleet.signature_ok(pos))
+    if rejection is not None:
+        stats["reports_rejected"] += 1
+        is_new = truck_id not in _open_integrity
+        if is_new:
+            _record(rejection)
+            _open_integrity.add(truck_id)
+        if truck_id in trucks:
+            trucks[truck_id]["status"] = rejection["type"]
+        return _remember(truck_id, {"status": rejection["type"], "alert": rejection, "new": is_new})
+    _open_integrity.discard(truck_id)
+
+    was_connected = trucks.get(truck_id, {}).get("connected", True)
+    if was_connected and not pos["connected"]:
         stats["signal_losses"] += 1
 
-    alert = rules.evaluate(pos, repeats[pos["truck_id"]])
+    alert = rules.evaluate(pos, repeats[truck_id], state, fleet_view)
+    stats["telstra_errors"] += state.api_errors
 
     status = "ok"
     is_new = False
     if alert:
         status = alert["type"]
-        if _open.get(pos["truck_id"]) != alert["type"]:
-            is_new = True
-            alert["id"] = len(alerts) + 1
-            alerts.append(alert)
-            _open[pos["truck_id"]] = alert["type"]
-            repeats[pos["truck_id"]] += 1
-            if alert["type"] == "KNOWN_OUTAGE":
-                stats["false_alarms_avoided"] += 1
-            else:
-                stats["alerts_raised"] += 1
+        is_new = _open_if_new(truck_id, alert)
     else:
-        _open.pop(pos["truck_id"], None)
+        _open.pop(truck_id, None)
 
-    trucks[pos["truck_id"]] = {
-        "truck_id": pos["truck_id"],
+    trucks[truck_id] = {
+        "truck_id": truck_id,
         "lat": pos.get("lat"),
         "lon": pos.get("lon"),
-        "connected": pos.get("connected", True),
+        "connected": pos["connected"],
         "status": status,
+        "level": state.level,
+        "score": round(state.score, 1),
         "last_seen": pos["timestamp"],
         "network_position": alert["network_position"] if alert else None,
+        "network_trail": list(state.network_trail),
     }
-    return {"status": status, "alert": alert, "new": is_new}
+    return _remember(truck_id, {"status": status, "alert": alert, "new": is_new})
+
+
+def sweep(now: datetime) -> list[dict]:
+    """Watchdog: raise silence alerts for trucks that stopped reporting. Returns new alerts."""
+    new = []
+    for truck_id, state in states.items():
+        phone = fleet.registered_phone(truck_id)
+        if phone is None:
+            continue
+        alert = rules.evaluate_missing(truck_id, phone, now, repeats[truck_id], state, fleet_view)
+        if alert is None:
+            continue
+        stats["telstra_errors"] += state.api_errors
+        entry = trucks.setdefault(truck_id, {"truck_id": truck_id, "lat": None, "lon": None})
+        if entry.get("connected", True):
+            stats["signal_losses"] += 1
+        entry.update(
+            connected=False,
+            status=alert["type"],
+            level=state.level,
+            network_position=alert["network_position"],
+        )
+        if _open_if_new(truck_id, alert):
+            new.append(alert)
+    return new
+
+
+@app.post("/clock")
+def clock(tick: ClockTick):
+    """Mock mode only: the simulator's clock. Runs the watchdog as of `now`."""
+    if telstra_client.MODE != "mock":
+        raise HTTPException(status_code=404, detail="the watchdog runs on the wall clock")
+    with _lock:
+        return {"alerts": sweep(tick.now)}
+
+
+async def _watchdog_loop() -> None:
+    while True:
+        await asyncio.sleep(WATCHDOG_PERIOD_S)
+        try:
+            await asyncio.to_thread(_locked_sweep, datetime.now(UTC))
+        except Exception:  # keep watching whatever happens
+            log.exception("watchdog sweep failed")
+
+
+def _locked_sweep(now: datetime) -> list[dict]:
+    with _lock:
+        return sweep(now)
+
+
+def _open_if_new(truck_id: str, alert: dict) -> bool:
+    if _open.get(truck_id) == alert["type"]:
+        return False
+    _record(alert)
+    _open[truck_id] = alert["type"]
+    return True
+
+
+def _record(alert: dict) -> None:
+    alert["id"] = len(alerts) + 1
+    alerts.append(alert)
+    if alert["severity"] == "info":
+        stats["false_alarms_avoided"] += 1
+    else:
+        stats["alerts_raised"] += 1
+        repeats[alert["truck_id"]] += 1
+
+
+def _remember(truck_id: str, result: dict) -> dict:
+    _last_result[truck_id] = result
+    return result
 
 
 @app.get("/trucks")
 def list_trucks():
-    return list(trucks.values())
+    with _lock:
+        return list(trucks.values())
+
+
+@app.post("/trucks/{truck_id}/ack")
+def acknowledge(truck_id: str):
+    """An operator has dealt with the truck's incident: clear its alert level."""
+    with _lock:
+        state = states.get(truck_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="unknown truck")
+        rules.acknowledge(state)
+        _open.pop(truck_id, None)
+        _open_integrity.discard(truck_id)
+        return {"status": "acknowledged", "truck_id": truck_id}
 
 
 @app.get("/alerts")
 def list_alerts(limit: int = 50):
-    return list(reversed(alerts))[:limit]
+    with _lock:
+        return list(reversed(alerts))[:limit]
 
 
 @app.get("/stats")
 def get_stats():
-    return stats
+    with _lock:
+        return dict(stats)
 
 
 @app.post("/reset")
 def reset():
-    trucks.clear()
-    alerts.clear()
-    repeats.clear()
-    _open.clear()
-    for k in stats:
-        stats[k] = 0
-    return {"status": "reset"}
+    global fleet_view
+    with _lock:
+        trucks.clear()
+        alerts.clear()
+        repeats.clear()
+        states.clear()
+        fleet_view = rules.FleetView()
+        _open.clear()
+        _open_integrity.clear()
+        _last_result.clear()
+        fleet.reset()
+        for k in stats:
+            stats[k] = 0
+        return {"status": "reset"}

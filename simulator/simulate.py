@@ -11,18 +11,44 @@ incident so the demo shows each detection rule:
     TRK-004  known outage from tick 12 to 20: signal lost inside a Telstra
              outage, should NOT raise an alert
 
+Beyond the demo, ATTACK_TRUCKS runs one truck per attack in
+docs/threat-model.md, each with the outcome the engine should reach, and
+HONEST_FLEET runs 20 honest trucks with network noise to count false alarms.
+
+Network profiles:
+
+    exact  the network sees the true position, +/-1.5 km. The demo trucks use
+           it, so the demo is the same on every run.
+    cells  a rough cellular model: the network position is the serving cell's
+           site plus a fixed error per cell, and the radius grows from ~1 km
+           in cities to ~3 km near towns and ~10 km in between. Trucks also
+           lose signal in a coverage gap from km 420 to 435. These numbers are
+           assumptions, not Telstra data (docs/sandbox-checklist.md, V4).
+
 Usage:
-    python simulate.py                 # 60 ticks, 1 second apart
+    python simulate.py                      # demo trucks, 60 ticks, 1 second apart
     python simulate.py --ticks 120 --interval 0.3
+    python simulate.py --set attacks --interval 0 --report
     python simulate.py --backend http://localhost:8000
+    python simulate.py --signing-secret "$REPORT_SIGNING_SECRET"   # signed reports
+
+After each tick the simulator posts its clock to POST /clock, so the backend's
+watchdog can notice trackers that stopped reporting altogether.
 """
 
 from __future__ import annotations
 
 import argparse
+import bisect
+import copy
+import hashlib
+import hmac
 import math
+import random
 import time
+import zlib
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 
 import httpx
 
@@ -39,6 +65,7 @@ ROUTE = [
 ]
 
 KM_PER_TICK = 1.5  # ~90 km/h, one tick = one minute
+DEFAULT_SEED = 7
 
 TRUCKS = [
     {"id": "TRK-001", "phone": "+61400000001", "start_km": 0, "scenario": None},
@@ -61,20 +88,361 @@ ROUTE_KM = sum(SEGMENTS)
 
 
 def point_at(km: float) -> tuple[float, float, str]:
-    """Position and postcode `km` kilometres along the route."""
+    """Position `km` kilometres along the route, with the nearest town's postcode."""
     km = min(max(km, 0), ROUTE_KM)
     for i, seg in enumerate(SEGMENTS):
         if km <= seg:
             t = km / seg
             a, b = ROUTE[i], ROUTE[i + 1]
-            return a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2]
+            postcode = a[2] if t < 0.5 else b[2]
+            return a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, postcode
         km -= seg
     last = ROUTE[-1]
     return last[0], last[1], last[2]
 
 
-def build_report(truck: dict, tick: int, now: datetime, frozen: dict) -> dict:
-    lat, lon, postcode = point_at(truck["start_km"] + tick * KM_PER_TICK)
+# --- "cells" network model ---------------------------------------------------
+
+GAP_KM = (420.0, 435.0)
+CITY_KM = ((0, 30), (55, 95), (650, 695), (750, 800))
+TOWN_KM = ((159, 175), (269, 285), (339, 355), (467, 483))
+# zone -> (distance between cell sites in km, network radius in m)
+ZONES = {"city": (1.5, 1_000), "town": (5.0, 3_000), "rural": (18.0, 10_000)}
+CELL_BIAS = 0.3  # fixed error per cell, as a share of its radius
+OUTLIER_RATE = 0.005  # share of fixes that land far off (honest fleet only)
+OUTLIER_MAX = 2.0  # how far, in radii
+
+
+def zone_at(km: float) -> str:
+    if any(a <= km < b for a, b in CITY_KM):
+        return "city"
+    if any(a <= km < b for a, b in TOWN_KM):
+        return "town"
+    return "rural"
+
+
+@lru_cache(maxsize=8)
+def cell_sites(seed: int = DEFAULT_SEED) -> tuple[tuple[float, float, float, float], ...]:
+    """(route km, radius m, east error m, north error m) for every cell site."""
+    kms = []
+    km = 0.0
+    while km <= ROUTE_KM:
+        kms.append(km)
+        km += ZONES[zone_at(km)][0]
+    sites = []
+    for i, km in enumerate(kms):
+        left = (km - kms[i - 1]) / 2 if i else 0
+        right = (kms[i + 1] - km) / 2 if i + 1 < len(kms) else 0
+        rng = random.Random(zlib.crc32(f"{seed}:site:{i}".encode()))  # noqa: S311 (simulation)
+        zone_radius = ZONES[zone_at(km)][1]
+        bias = rng.uniform(0, CELL_BIAS * zone_radius)
+        angle = rng.uniform(0, 2 * math.pi)
+        # The network's radius roughly covers the area the cell serves.
+        radius = max(zone_radius, 0.9 * (max(left, right) * 1000 + bias))
+        sites.append((km, radius, bias * math.cos(angle), bias * math.sin(angle)))
+    return tuple(sites)
+
+
+@lru_cache(maxsize=8)
+def _site_kms(seed: int) -> tuple[float, ...]:
+    return tuple(s[0] for s in cell_sites(seed))
+
+
+def _serving_cell(km: float, seed: int) -> tuple[float, float, float, float]:
+    sites, kms = cell_sites(seed), _site_kms(seed)
+    i = bisect.bisect_left(kms, km)
+    nearby = [sites[j] for j in (i - 1, i) if 0 <= j < len(sites)]
+    return min(nearby, key=lambda s: abs(s[0] - km))
+
+
+def _offset(lat: float, lon: float, east_m: float, north_m: float) -> tuple[float, float]:
+    return lat + north_m / 111_320, lon + east_m / (111_320 * math.cos(math.radians(lat)))
+
+
+def network_view(truck: dict, km: float, tick: int, seed: int) -> tuple[float, float, float | None]:
+    """Where the network places a SIM that is `km` along the route: (lat, lon, radius)."""
+    if truck.get("profile", "exact") == "exact":
+        lat, lon, _ = point_at(km)
+        return lat, lon, None
+    site_km, radius, east, north = _serving_cell(km, seed)
+    if truck.get("outliers"):
+        rng = random.Random(zlib.crc32(f"{seed}:{truck['id']}:{tick}".encode()))  # noqa: S311
+        if rng.random() < OUTLIER_RATE:
+            angle, extra = rng.uniform(0, 2 * math.pi), rng.uniform(0, OUTLIER_MAX * radius)
+            east, north = east + extra * math.cos(angle), north + extra * math.sin(angle)
+    lat, lon, _ = point_at(site_km)
+    lat, lon = _offset(lat, lon, east, north)
+    return lat, lon, radius
+
+
+# --- Attack scenarios ----------------------------------------------------------
+# Each has an `expect`: the alert type the engine must raise, and by which tick
+# at the latest; or type None for an attack it is known not to catch (the
+# limits documented in docs/threat-model.md), with the severities it must not
+# raise. No truck may raise anything but info before its scenario starts.
+# The by_tick values are what the engine achieves today plus a small margin.
+
+RURAL_KM = 185  # Ballina-Grafton stretch: rural cells, no town before km 269
+
+ATTACK_TRUCKS = [
+    {
+        "id": "ATK-DRIFT-CITY",
+        "phone": "+61400000101",
+        "attack": "GPS drifts back 100 m a minute, in Brisbane (40 km/h)",
+        "start_km": 2,
+        "km_per_tick": 0.67,
+        "profile": "cells",
+        "ticks": 45,
+        "scenario": {"kind": "drift", "start": 3, "rate_km": 0.1},
+        "expect": {"type": "GPS_SPOOFING", "by_tick": 30},
+    },
+    {
+        "id": "ATK-DRIFT-RURAL",
+        "phone": "+61400000102",
+        "attack": "GPS drifts back 300 m a minute, rural",
+        "start_km": RURAL_KM,
+        "profile": "cells",
+        "ticks": 55,
+        "scenario": {"kind": "drift", "start": 3, "rate_km": 0.3},
+        # Known limit: medium only. Each 18 km cell agrees with the lagging GPS
+        # for part of its length, so the score never builds up to an alert.
+        "expect": {"type": "LOCATION_UNCERTAIN", "by_tick": 40},
+    },
+    {
+        "id": "ATK-DRIFT-UNDER",
+        "phone": "+61400000103",
+        "attack": "GPS drifts 3 km behind and stays there, rural",
+        "start_km": RURAL_KM,
+        "profile": "cells",
+        "ticks": 55,
+        "scenario": {"kind": "drift", "start": 3, "rate_km": 0.1, "cap_km": 3},
+        "expect": {"type": None, "forbid": ["high"]},
+    },
+    {
+        "id": "ATK-ROUTE-CITY",
+        "phone": "+61400000104",
+        "attack": "truck stops, GPS keeps driving the route, in Brisbane",
+        "start_km": 2,
+        "km_per_tick": 0.67,
+        "profile": "cells",
+        "ticks": 40,
+        "scenario": {"kind": "fake_route", "start": 5},
+        "expect": {"type": "GPS_SPOOFING", "by_tick": 15},
+    },
+    {
+        "id": "ATK-ROUTE-RURAL",
+        "phone": "+61400000105",
+        "attack": "truck stops, GPS keeps driving the route, rural",
+        "start_km": RURAL_KM,
+        "profile": "cells",
+        "ticks": 50,
+        "scenario": {"kind": "fake_route", "start": 5},
+        "expect": {"type": "GPS_SPOOFING", "by_tick": 35},
+    },
+    {
+        "id": "ATK-ROUTE-NEAR",
+        "phone": "+61400000106",
+        "attack": "truck unloads, GPS shows a rest stop 4 km down the road, rural",
+        "start_km": RURAL_KM,
+        "profile": "cells",
+        "ticks": 50,
+        "scenario": {"kind": "fake_route", "start": 5, "cap_km": 4},
+        "expect": {"type": None, "forbid": ["high"]},
+    },
+    {
+        "id": "ATK-TELEPORT",
+        "phone": "+61400000107",
+        "attack": "GPS jumps 50 km ahead",
+        "start_km": RURAL_KM,
+        "profile": "cells",
+        "ticks": 20,
+        "scenario": {"kind": "teleport", "start": 10, "jump_km": 50},
+        "expect": {"type": "GPS_SPOOFING", "by_tick": 10},
+    },
+    {
+        "id": "ATK-GNSS-JAM",
+        "phone": "+61400000108",
+        "attack": "GNSS jammer: the tracker loses its GPS fix but stays online",
+        "start_km": RURAL_KM,
+        "profile": "cells",
+        "ticks": 30,
+        "scenario": {"kind": "gnss_jam", "start": 5},
+        "expect": {"type": "LOCATION_UNCERTAIN", "by_tick": 8, "forbid": ["high"]},
+    },
+    {
+        "id": "ATK-GAP-JAM",
+        "phone": "+61400000109",
+        "attack": "truck stops inside the coverage gap and stays silent",
+        "start_km": 400,
+        "profile": "cells",
+        "ticks": 60,
+        "scenario": {"kind": "stop", "start": 14, "stop_km": 425},
+        "expect": {"type": "JAMMING_SUSPECTED", "by_tick": 34},
+    },
+    {
+        "id": "HON-GAP",
+        "phone": "+61400000110",
+        "attack": "none: honest truck crossing the coverage gap",
+        "start_km": 405,
+        "profile": "cells",
+        "ticks": 40,
+        "scenario": None,
+        "expect": {"type": "COVERAGE_GAP", "by_tick": 10, "forbid": ["high", "medium"]},
+    },
+    {
+        "id": "ATK-OUTAGE-JAM",
+        "phone": "+61400000111",
+        "attack": "truck stops and is jammed during a 30 min Telstra outage",
+        "start_km": 300,
+        "ticks": 70,
+        "scenario": {"kind": "outage_jam", "start": 5, "silent_ticks": 60, "outage_ticks": 30},
+        "expect": {"type": "JAMMING_SUSPECTED", "by_tick": 51},
+    },
+    {
+        "id": "ATK-STALE",
+        "phone": "+61400000112",
+        "attack": "tracker switched off, fake reports sent instead (network fix goes stale)",
+        "start_km": RURAL_KM,
+        "profile": "cells",
+        "ticks": 30,
+        "scenario": {"kind": "stale_network", "start": 5},
+        "expect": {"type": "LOCATION_UNVERIFIABLE", "by_tick": 14},
+    },
+    {
+        "id": "ATK-NO-LOCATION",
+        "phone": "+61400000113",
+        "attack": "fake reports while the network can't find the SIM",
+        "start_km": RURAL_KM,
+        "profile": "cells",
+        "ticks": 30,
+        "scenario": {"kind": "no_location", "start": 5},
+        "expect": {"type": "LOCATION_UNVERIFIABLE", "by_tick": 8},
+    },
+    {
+        "id": "ATK-WRONG-SIM",
+        "phone": "+61400000114",
+        "attack": "fake reports for the truck, sent with another phone placed on the fake route",
+        "start_km": RURAL_KM,
+        "profile": "cells",
+        "ticks": 20,
+        "scenario": {"kind": "wrong_phone", "start": 5, "phone": "+61499999999"},
+        "expect": {"type": "REPORT_INTEGRITY", "by_tick": 5},
+    },
+    {
+        "id": "ATK-REPLAY",
+        "phone": "+61400000115",
+        "attack": "old reports replayed while the truck is stolen",
+        "start_km": RURAL_KM,
+        "profile": "cells",
+        "ticks": 20,
+        "scenario": {"kind": "replay", "start": 10},
+        "expect": {"type": "REPORT_INTEGRITY", "by_tick": 10},
+    },
+    {
+        "id": "ATK-VANISH",
+        "phone": "+61400000117",
+        "attack": "tracker cut off: no report and no Loss of Connectivity event",
+        "start_km": RURAL_KM,
+        "profile": "cells",
+        "ticks": 20,
+        "scenario": {"kind": "vanish", "start": 5},
+        "expect": {"type": "JAMMING_SUSPECTED", "by_tick": 9},
+    },
+    {
+        "id": "ATK-DECOY",
+        "phone": "+61400000116",
+        "attack": "tracker moved to another vehicle that keeps driving the route",
+        "start_km": RURAL_KM,
+        "profile": "cells",
+        "ticks": 50,
+        "scenario": {"kind": "decoy", "start": 5},
+        "expect": {"type": None, "forbid": ["high", "medium"]},
+    },
+]
+
+HONEST_FLEET = [
+    {
+        "id": f"HON-{i:02d}",
+        "phone": f"+614000002{i:02d}",
+        "attack": "none: honest truck, noisy network",
+        "start_km": 10 + 34 * i,  # none starts inside the gap
+        "profile": "cells",
+        "outliers": True,
+        "ticks": 600,
+        "scenario": None,
+        "expect": {"type": None, "forbid": ["high"]},
+    }
+    for i in range(20)
+]
+
+SETS = {"demo": TRUCKS, "attacks": ATTACK_TRUCKS, "honest": HONEST_FLEET}
+
+
+def scenario_of(truck: dict) -> dict | None:
+    """The truck's scenario as a dict. The demo trucks use (kind, start, end) tuples."""
+    sc = truck.get("scenario")
+    if sc is None or isinstance(sc, dict):
+        return sc
+    kind, start, end = sc
+    return {"kind": kind, "start": start, "end": end}
+
+
+def build_report(
+    truck: dict,
+    tick: int,
+    now: datetime,
+    run_state: dict,
+    seed: int = DEFAULT_SEED,
+    signing_secret: str | None = None,
+) -> dict | None:
+    """The report `truck` sends at `tick`, or None if it sends nothing.
+
+    `run_state` is scratch memory for one run. With `signing_secret`, reports
+    are signed like a real tracker would, except the attacker's forgeries.
+    """
+    sc = scenario_of(truck)
+    kind = sc["kind"] if sc else None
+    since = tick - sc["start"] if sc else -1  # minutes since the scenario started
+    if sc and sc.get("end") is not None and tick > sc["end"]:
+        since = -1
+    v = truck.get("km_per_tick", KM_PER_TICK)
+    drive_km = truck["start_km"] + v * tick
+    stop_km = truck["start_km"] + v * sc["start"] if sc else drive_km
+
+    # cargo: where the truck and its load really are. sim: where the SIM the
+    # network locates is. claim: what the tracker reports.
+    cargo_km = sim_km = claim_km = drive_km
+    if kind == "stop":
+        cargo_km = sim_km = claim_km = min(drive_km, sc["stop_km"])
+    elif since >= 0:
+        if kind == "drift":
+            back = min(sc.get("cap_km") or math.inf, sc["rate_km"] * (since + 1))
+            claim_km = drive_km - back
+        elif kind == "fake_route":
+            cargo_km = sim_km = stop_km
+            claim_km = stop_km + min(sc.get("cap_km") or math.inf, v * since)
+        elif kind in ("stale_network", "no_location", "replay"):
+            cargo_km = sim_km = stop_km
+        elif kind in ("wrong_phone", "decoy"):
+            cargo_km = stop_km  # the SIM keeps moving with the fake route or the decoy
+        elif kind == "outage_jam":
+            cargo_km = sim_km = claim_km = stop_km
+        elif kind == "teleport":
+            claim_km = drive_km + sc["jump_km"]
+
+    cargo = point_at(cargo_km)
+    run_state.setdefault("truth", {})[truck["id"]] = (cargo[0], cargo[1])
+    run_state.setdefault("sim_km", {})[truck["id"]] = sim_km
+
+    if kind == "replay" and since >= 0:
+        sent = run_state.get(("sent", truck["id"]), [])
+        if sent:
+            return copy.deepcopy(sent[since % len(sent)])
+    if kind == "vanish" and since >= 0:
+        return None
+
+    lat, lon, postcode = point_at(claim_km)
+    net_lat, net_lon, net_radius = network_view(truck, sim_km, tick, seed)
     report = {
         "truck_id": truck["id"],
         "device_phone": truck["phone"],
@@ -83,29 +451,176 @@ def build_report(truck: dict, tick: int, now: datetime, frozen: dict) -> dict:
         "lat": round(lat, 5),
         "lon": round(lon, 5),
         "postcode": postcode,
-        "_mock": {"network_lat": lat, "network_lon": lon, "outage_in_area": False},
+        "seq": tick,
+        "_mock": {"network_lat": net_lat, "network_lon": net_lon, "outage_in_area": False},
     }
+    mock = report["_mock"]
+    if net_radius is not None:
+        mock["network_radius_m"] = round(net_radius)
+        mock["location_time"] = now.isoformat()
 
-    scenario = truck["scenario"]
-    if not scenario:
-        return report
-
-    kind, start, end = scenario
-    active = tick >= start and (end is None or tick <= end)
-
-    if kind == "spoof" and active:
+    if kind == "spoof" and since >= 0:
         # GPS stays stuck where the truck was when the attack began
-        frozen.setdefault(truck["id"], (report["lat"], report["lon"]))
-        report["lat"], report["lon"] = frozen[truck["id"]]
+        run_state.setdefault(truck["id"], (report["lat"], report["lon"]))
+        report["lat"], report["lon"] = run_state[truck["id"]]
+    elif kind in ("jam", "outage") and since >= 0:
+        report.update(connected=False, lat=None, lon=None)
+        mock["outage_in_area"] = kind == "outage"
+    elif kind == "gnss_jam" and since >= 0:
+        report.update(lat=None, lon=None, fix=False)
+    elif kind == "stale_network" and since >= 0:
+        # The network keeps the last fix it had before the tracker went off.
+        frozen = run_state.setdefault(("stale", truck["id"]), dict(mock))
+        mock.update(frozen)
+    elif kind == "no_location" and since >= 0:
+        mock["unable_to_locate"] = True
+    elif kind == "wrong_phone" and since >= 0:
+        report["device_phone"] = sc["phone"]
+    elif kind == "outage_jam" and since >= 0:
+        if since < sc["silent_ticks"]:
+            report.update(connected=False, lat=None, lon=None)
+        if since < sc["outage_ticks"]:
+            mock["outage_in_area"] = True
+            mock["outage_start"] = (now - timedelta(minutes=since)).isoformat()
+            mock["outage_end"] = (now + timedelta(minutes=sc["outage_ticks"] - since)).isoformat()
 
-    elif kind == "jam" and active:
+    in_gap = GAP_KM[0] <= sim_km <= GAP_KM[1]
+    if truck.get("profile") == "cells" and in_gap and report["connected"]:
         report.update(connected=False, lat=None, lon=None)
 
-    elif kind == "outage" and active:
-        report.update(connected=False, lat=None, lon=None)
-        report["_mock"]["outage_in_area"] = True
-
+    forged = kind == "wrong_phone" and since >= 0  # the attacker has no device key
+    if signing_secret and not forged:
+        sign(report, signing_secret)
+    if kind == "replay" and since < 0:
+        run_state.setdefault(("sent", truck["id"]), []).append(copy.deepcopy(report))
     return report
+
+
+def canonical(report: dict) -> bytes:
+    """The fields a tracker signs. Copy of backend/app/fleet.py's, tests check they match."""
+    ts = datetime.fromisoformat(report["timestamp"])
+    seq = report.get("seq")
+    fix = report.get("fix")
+    parts = [
+        "v1",
+        report["truck_id"],
+        report["device_phone"],
+        str(int(ts.timestamp())),
+        "" if seq is None else str(seq),
+        "1" if report["connected"] else "0",
+        "" if report.get("lat") is None else f"{report['lat']:.5f}",
+        "" if report.get("lon") is None else f"{report['lon']:.5f}",
+        "" if fix is None else ("1" if fix else "0"),
+    ]
+    return "|".join(parts).encode()
+
+
+def sign(report: dict, secret: str) -> dict:
+    """Sign like a tracker holding its own key (derived from the shared demo secret)."""
+    key = hmac.new(secret.encode(), report["truck_id"].encode(), hashlib.sha256).digest()
+    report["sig"] = hmac.new(key, canonical(report), hashlib.sha256).hexdigest()
+    return report
+
+
+def claim_gap_km(report: dict, run_state: dict) -> float | None:
+    """Distance between what the report claims and where the cargo really is."""
+    truth = run_state.get("truth", {}).get(report["truck_id"])
+    if truth is None or report.get("lat") is None:
+        return None
+    return _dist_km((report["lat"], report["lon"]), truth)
+
+
+def outcome(truck: dict, events: list[tuple[int, dict]]) -> tuple[bool, str]:
+    """Did a run meet `truck["expect"]`? `events` are (tick, alert) for each new alert."""
+    expect = truck.get("expect") or {"type": None, "forbid": ["high"]}
+    sc = scenario_of(truck)
+    start = sc["start"] if sc else math.inf
+    early = [(t, a["type"]) for t, a in events if t < start and a["severity"] != "info"]
+    if sc and early:
+        return False, f"alert before the scenario started: {early}"
+    forbidden = [(t, a["type"]) for t, a in events if a["severity"] in expect.get("forbid", [])]
+    if forbidden:
+        return False, f"raised {forbidden}"
+    if expect["type"] is None:
+        return True, "not detected, as documented"
+    hits = [t for t, a in events if a["type"] == expect["type"]]
+    if not hits:
+        return False, f"never raised {expect['type']}"
+    if hits[0] > expect["by_tick"]:
+        return False, f"{expect['type']} at tick {hits[0]}, expected by {expect['by_tick']}"
+    return True, f"{expect['type']} at tick {hits[0]}"
+
+
+def run(
+    client: httpx.Client,
+    trucks: list[dict],
+    start: datetime,
+    ticks: int | None = None,
+    interval: float = 0.0,
+    seed: int = DEFAULT_SEED,
+    verbose: bool = False,
+    signing_secret: str | None = None,
+    clock: bool = True,
+) -> dict[str, list[tuple[int, dict, float | None]]]:
+    """Drive `trucks` against a backend. Returns, per truck, (tick, alert, gap_km)
+    for every new alert, gap_km being how far the claim was from the cargo.
+
+    Trucks that finish before the others stay parked and keep reporting, so the
+    watchdog doesn't take the end of their script for a tracker gone silent.
+    """
+    run_state: dict = {}
+    events: dict[str, list] = {t["id"]: [] for t in trucks}
+
+    def note(tick: int, alert: dict, gap: float | None) -> None:
+        events.setdefault(alert["truck_id"], []).append((tick, alert, gap))
+        if verbose:
+            print(
+                f"[tick {tick:3}] {alert['severity'].upper():6} {alert['type']:<21} "
+                f"{alert['explanation']}"
+            )
+
+    total = ticks or max(t.get("ticks", 60) for t in trucks)
+    for tick in range(total):
+        now = start + timedelta(minutes=tick)
+        for truck in trucks:
+            if ticks is None and tick >= truck.get("ticks", 60):
+                # parked where its tracker is
+                parked_km = run_state.get("sim_km", {}).get(truck["id"], truck["start_km"])
+                truck = {**truck, "scenario": None, "start_km": parked_km, "km_per_tick": 0}
+            report = build_report(truck, tick, now, run_state, seed, signing_secret)
+            if report is None:
+                continue
+            res = client.post("/positions", json=report)
+            res.raise_for_status()
+            body = res.json()
+            if body.get("new"):
+                note(tick, body["alert"], claim_gap_km(report, run_state))
+        if clock:
+            res = client.post("/clock", json={"now": now.isoformat()})
+            if res.status_code == 404:  # backend not in mock mode: it has its own clock
+                clock = False
+            else:
+                res.raise_for_status()
+                for alert in res.json()["alerts"]:
+                    note(tick, alert, None)
+        if interval:
+            time.sleep(interval)
+    return events
+
+
+def print_report(trucks: list[dict], events: dict[str, list]) -> None:
+    print(f"\n{'truck':<16} {'result':<5} {'first alerts (tick, claim vs cargo)':<60} attack")
+    for truck in trucks:
+        evs = events[truck["id"]]
+        ok, _ = outcome(truck, [(t, a) for t, a, _ in evs])
+        seen: dict[str, str] = {}
+        for t, a, gap in evs:
+            gap_txt = f", {gap:.1f} km" if gap is not None else ""
+            seen.setdefault(a["type"], f"{a['type']} @{t}{gap_txt}")
+        print(
+            f"{truck['id']:<16} {'ok' if ok else 'MISS':<5} "
+            f"{'; '.join(seen.values()) or '-':<60} {truck.get('attack', '')}"
+        )
 
 
 def main() -> None:
@@ -113,27 +628,34 @@ def main() -> None:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument("--backend", default="http://localhost:8000")
-    parser.add_argument("--ticks", type=int, default=60)
+    parser.add_argument("--set", choices=[*SETS, "all"], default="demo", dest="fleet")
+    parser.add_argument("--ticks", type=int, default=None, help="default: each truck's own")
     parser.add_argument("--interval", type=float, default=1.0, help="seconds between ticks")
+    parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="cells network model")
+    parser.add_argument("--report", action="store_true", help="print a detection summary")
+    parser.add_argument(
+        "--signing-secret", default=None, help="sign reports (same value as REPORT_SIGNING_SECRET)"
+    )
     args = parser.parse_args()
 
+    trucks = (
+        [t for group in SETS.values() for t in group] if args.fleet == "all" else SETS[args.fleet]
+    )
     client = httpx.Client(base_url=args.backend, timeout=10)
     client.post("/reset")
-
-    start = datetime.now(UTC)
-    frozen: dict = {}
-    for tick in range(args.ticks):
-        now = start + timedelta(minutes=tick)
-        for truck in TRUCKS:
-            res = client.post("/positions", json=build_report(truck, tick, now, frozen)).json()
-            if res.get("new"):
-                a = res["alert"]
-                print(
-                    f"[tick {tick:3}] {a['severity'].upper():6} {a['type']:<20} {a['explanation']}"
-                )
-        time.sleep(args.interval)
-
+    events = run(
+        client,
+        trucks,
+        datetime.now(UTC),
+        args.ticks,
+        args.interval,
+        args.seed,
+        verbose=True,
+        signing_secret=args.signing_secret,
+    )
     print("\nStats:", client.get("/stats").json())
+    if args.report:
+        print_report(trucks, events)
 
 
 if __name__ == "__main__":
