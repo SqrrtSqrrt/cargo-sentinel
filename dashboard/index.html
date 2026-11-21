@@ -21,6 +21,10 @@
     .alert.medium { border-color: #ba7517; background: #faeeda; }
     .alert.info { border-color: #378add; background: #e6f1fb; }
     .alert .meta { font-size: 11px; color: #777; margin-top: 4px; }
+    .alert details { margin-top: 4px; font-size: 12px; }
+    .alert summary { cursor: pointer; color: #555; }
+    .alert ul { margin: 4px 0 0; padding-left: 18px; }
+    .pts { font-variant-numeric: tabular-nums; color: #555; }
     .empty { color: #999; font-size: 13px; }
   </style>
 </head>
@@ -41,7 +45,10 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script>
     const API = new URLSearchParams(location.search).get("api") || "http://localhost:8000";
-    const COLORS = { ok: "#1d9e75", GPS_SPOOFING: "#e24b4a", JAMMING_SUSPECTED: "#e24b4a", LOCATION_UNCERTAIN: "#ba7517", KNOWN_OUTAGE: "#378add" };
+    const COLORS = {
+      ok: "#1d9e75", GPS_SPOOFING: "#e24b4a", JAMMING_SUSPECTED: "#e24b4a", REPORT_INTEGRITY: "#e24b4a",
+      LOCATION_UNCERTAIN: "#ba7517", LOCATION_UNVERIFIABLE: "#ba7517", KNOWN_OUTAGE: "#378add", COVERAGE_GAP: "#378add",
+    };
 
     // The map is optional: if Leaflet fails to load, stats and alerts still update.
     let layer = null;
@@ -67,32 +74,55 @@
       }
     }
 
+    // Everything from the API is escaped before it goes into HTML.
+    const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
     function drawTrucks(trucks) {
       if (!layer) return;
       layer.clearLayers();
       for (const t of trucks) {
         const color = COLORS[t.status] || "#888";
+        // When the GPS is not trusted, the network trail is where the truck really went.
+        const gpsTrusted = t.level !== "ALERT" && t.level !== "WATCH";
+        const trail = t.network_trail || [];
+        if (!gpsTrusted && trail.length > 1) {
+          L.polyline(trail, { color, weight: 3, opacity: 0.7 })
+            .bindTooltip(`${esc(t.truck_id)} (network trail)`).addTo(layer);
+        }
         if (t.lat != null) {
-          L.circleMarker([t.lat, t.lon], { radius: 8, color, fillColor: color, fillOpacity: 0.9 })
-            .bindTooltip(`${t.truck_id} (GPS)`).addTo(layer);
+          L.circleMarker([t.lat, t.lon], { radius: 8, color, fillColor: color, fillOpacity: gpsTrusted ? 0.9 : 0.2 })
+            .bindTooltip(`${esc(t.truck_id)} (GPS${gpsTrusted ? "" : ", not trusted"})`).addTo(layer);
         }
         const net = t.network_position;
         if (net) {
           L.circle([net.lat, net.lon], { radius: net.radius_m, color, dashArray: "4 4", fillOpacity: 0.1 })
-            .bindTooltip(`${t.truck_id} (network position)`).addTo(layer);
+            .bindTooltip(`${esc(t.truck_id)} (network position)`).addTo(layer);
           if (t.lat != null) L.polyline([[t.lat, t.lon], [net.lat, net.lon]], { color, dashArray: "4 4" }).addTo(layer);
         }
       }
     }
 
+    function drawEvidence(a, open) {
+      const evidence = a.evidence;
+      if (!evidence || !evidence.length) return "";
+      const items = evidence.map(e => {
+        const pts = e.points > 0 ? `+${e.points}` : `${e.points}`;
+        return `<li><span class="pts">${esc(pts)}</span> ${esc(e.summary)}</li>`;
+      }).join("");
+      return `<details data-id="${esc(a.id)}"${open ? " open" : ""}><summary>Evidence (${evidence.length})</summary><ul>${items}</ul></details>`;
+    }
+
     function drawAlerts(alerts) {
       const box = document.getElementById("alerts");
       if (!alerts.length) return;
+      // Keep open the evidence lists the user expanded.
+      const opened = new Set([...box.querySelectorAll("details[open]")].map(d => d.dataset.id));
       box.innerHTML = alerts.map(a => `
-        <div class="alert ${a.severity}">
-          <b>${a.truck_id}</b> · ${a.type.replaceAll("_", " ").toLowerCase()} · risk ${a.risk_score}
-          <div>${a.explanation}</div>
-          <div class="meta">${new Date(a.timestamp).toLocaleTimeString()} · ${a.apis_used.join(", ")}</div>
+        <div class="alert ${esc(a.severity)}">
+          <b>${esc(a.truck_id)}</b> · ${esc(a.type.replaceAll("_", " ").toLowerCase())} · risk ${esc(a.risk_score)}
+          <div>${esc(a.explanation.split(" Evidence: ")[0])}</div>
+          ${drawEvidence(a, opened.has(String(a.id)))}
+          <div class="meta">${esc(new Date(a.timestamp).toLocaleTimeString())} · ${esc((a.apis_used || []).join(", ") || "integrity checks")}</div>
         </div>`).join("");
     }
 
