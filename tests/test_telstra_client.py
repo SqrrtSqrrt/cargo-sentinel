@@ -1,0 +1,189 @@
+"""telstra_client: CAMARA geometry in mock mode, and parsing of API answers in
+sandbox mode. Sandbox tests go through httpx.MockTransport: no real network
+call is ever made."""
+
+import json
+import math
+from datetime import UTC, datetime
+from pathlib import Path
+
+import httpx
+import pytest
+
+from app import telstra_client as tc
+
+FIXTURES = Path(__file__).parent / "fixtures" / "telstra"
+PHONE = "+61400000099"
+
+
+def fixture(name):
+    return json.loads((FIXTURES / name).read_text())
+
+
+# --- Mock mode follows the CAMARA rules ------------------------------------
+
+
+def test_true_when_network_area_is_inside_the_circle():
+    mock = {"network_lat": -28.0, "network_lon": 153.4, "network_radius_m": 500}
+    assert tc.verify_location(PHONE, -28.0, 153.4, 2000, mock).result == "TRUE"
+
+
+def test_partial_when_the_network_area_is_bigger_than_the_circle():
+    # Rural: a 10 km network radius can never fit in a 2 km circle, even on target.
+    mock = {"network_lat": -28.0, "network_lon": 153.4, "network_radius_m": 10_000}
+    result = tc.verify_location(PHONE, -28.0, 153.4, 2000, mock)
+    assert result.result == "PARTIAL"
+    assert result.match_rate == 4  # (2 / 10) squared
+
+
+def test_false_only_when_the_areas_do_not_overlap():
+    mock = {"network_lat": -28.2, "network_lon": 153.4}  # 22 km away, default 1.5 km radius
+    assert tc.verify_location(PHONE, -28.0, 153.4, 2000, mock).result == "FALSE"
+
+
+def test_mock_device_the_network_cannot_find():
+    mock = {"network_lat": -28.0, "network_lon": 153.4, "unable_to_locate": True}
+    result = tc.retrieve_location(PHONE, mock)
+    assert result == tc.NetworkUnavailable("UNABLE_TO_LOCATE")
+    assert not result.is_api_error
+
+
+def test_missing_mock_data_is_not_a_match():
+    assert isinstance(tc.verify_location(PHONE, -28.0, 153.4, 2000, None), tc.NetworkUnavailable)
+
+
+def test_circle_overlap():
+    assert tc.circle_overlap_m2(0, 1, 1) == pytest.approx(math.pi)
+    assert tc.circle_overlap_m2(3, 1, 1) == 0
+    assert tc.circle_overlap_m2(1, 1, 1) == pytest.approx(2 * math.pi / 3 - math.sqrt(3) / 2)
+
+
+def test_mock_reports_the_time_of_the_fix():
+    mock = {"network_lat": -28.0, "network_lon": 153.4, "location_time": "2026-11-20T02:50:00Z"}
+    fix = tc.retrieve_location(PHONE, mock)
+    assert fix.last_location_time == datetime(2026, 11, 20, 2, 50, tzinfo=UTC)
+
+
+# --- Sandbox mode, against fixtures ------------------------------------------
+
+
+@pytest.fixture
+def sandbox(monkeypatch):
+    """Route sandbox calls to a handler. Returns the list of requests made."""
+    calls = []
+
+    def install(handler):
+        def recording(request):
+            calls.append(request)
+            return handler(request)
+
+        monkeypatch.setattr(tc, "MODE", "sandbox")
+        transport = httpx.MockTransport(recording)
+        monkeypatch.setattr(
+            tc, "_http", httpx.Client(base_url="https://sandbox.test", transport=transport)
+        )
+        return calls
+
+    return install
+
+
+def reply(status, name):
+    return lambda request: httpx.Response(status, json=fixture(name))
+
+
+def test_verify_request_and_answer(sandbox):
+    calls = sandbox(reply(200, "verify_partial.json"))
+    result = tc.verify_location(PHONE, -28.0, 153.4, 2000, None, max_age_s=60)
+    assert result == tc.VerifyResult("PARTIAL", 74, datetime(2026, 11, 20, 3, 0, tzinfo=UTC))
+    body = json.loads(calls[0].content)
+    assert body["area"] == {
+        "areaType": "CIRCLE",
+        "center": {"latitude": -28.0, "longitude": 153.4},
+        "radius": 2000,
+    }
+    assert body["maxAge"] == 60
+    assert calls[0].url.path == tc.VERIFY_PATH
+
+
+def test_every_call_has_a_timeout(sandbox):
+    calls = sandbox(reply(200, "verify_true.json"))
+    tc.verify_location(PHONE, -28.0, 153.4, 2000, None)
+    assert calls[0].extensions["timeout"]["read"] == tc.TIMEOUT_S
+
+
+def test_unknown_is_not_treated_as_a_match(sandbox):
+    sandbox(reply(200, "verify_unknown.json"))
+    assert tc.verify_location(PHONE, -28.0, 153.4, 2000, None) == tc.NetworkUnavailable(
+        "UNKNOWN_RESULT"
+    )
+
+
+def test_max_age_refusal_retries_without_max_age(sandbox):
+    answers = [
+        httpx.Response(422, json=fixture("error_max_age.json")),
+        httpx.Response(200, json=fixture("verify_true.json")),
+    ]
+    calls = sandbox(lambda request: answers.pop(0))
+    assert tc.verify_location(PHONE, -28.0, 153.4, 2000, None, max_age_s=60).result == "TRUE"
+    assert "maxAge" not in json.loads(calls[1].content)
+
+
+def test_retrieve_circle(sandbox):
+    sandbox(reply(200, "retrieve_circle.json"))
+    fix = tc.retrieve_location(PHONE, None)
+    assert (fix.lat, fix.lon, fix.radius_m) == (-28.0, 153.4, 800)
+    assert fix.last_location_time == datetime(2026, 11, 20, 2, 59, 30, tzinfo=UTC)
+
+
+def test_retrieve_polygon_becomes_a_circle_that_contains_it(sandbox):
+    sandbox(reply(200, "retrieve_polygon.json"))
+    fix = tc.retrieve_location(PHONE, None)
+    assert fix.area_type == "POLYGON"
+    assert (fix.lat, fix.lon) == pytest.approx((-28.01, 153.41))
+    for p in fixture("retrieve_polygon.json")["area"]["boundary"]:
+        assert tc.haversine_m(fix.lat, fix.lon, p["latitude"], p["longitude"]) <= fix.radius_m + 1
+
+
+def test_unable_to_locate_is_a_device_problem_not_an_api_error(sandbox):
+    sandbox(reply(422, "error_unable_to_locate.json"))
+    result = tc.retrieve_location(PHONE, None)
+    assert result == tc.NetworkUnavailable("UNABLE_TO_LOCATE")
+    assert not result.is_api_error
+
+
+def test_timeout_returns_instead_of_raising(sandbox):
+    def slow(request):
+        raise httpx.ReadTimeout("too slow", request=request)
+
+    sandbox(slow)
+    result = tc.retrieve_location(PHONE, None)
+    assert result == tc.NetworkUnavailable("TIMEOUT")
+    assert result.is_api_error
+
+
+def test_server_error_returns_instead_of_raising(sandbox):
+    sandbox(lambda request: httpx.Response(503, text="maintenance"))
+    assert tc.verify_location(PHONE, -28.0, 153.4, 2000, None) == tc.NetworkUnavailable("HTTP_503")
+
+
+def test_garbage_answer_returns_instead_of_raising(sandbox):
+    sandbox(lambda request: httpx.Response(200, json={"area": {"areaType": "CIRCLE"}}))
+    assert tc.retrieve_location(PHONE, None) == tc.NetworkUnavailable("BAD_RESPONSE")
+
+
+def test_outages_are_parsed(sandbox):
+    calls = sandbox(reply(200, "outages.json"))
+    found = tc.outages("2450", None)
+    assert found == [
+        tc.Outage(
+            datetime(2026, 11, 20, 2, 30, tzinfo=UTC), datetime(2026, 11, 20, 4, 0, tzinfo=UTC)
+        ),
+        tc.Outage(datetime(2026, 11, 20, 1, 0, tzinfo=UTC), None),
+    ]
+    assert calls[0].url.params["postcode"] == "2450"
+
+
+def test_outages_need_an_area(sandbox):
+    calls = sandbox(reply(200, "outages.json"))
+    assert tc.outages(None, None) == tc.NetworkUnavailable("NO_AREA")
+    assert calls == []

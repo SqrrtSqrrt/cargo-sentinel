@@ -49,6 +49,12 @@ class Settings:
     )
     telstra_token: str = field(default_factory=lambda: os.getenv("TELSTRA_TOKEN", ""))
 
+    # Master secret the per-truck report signing keys are derived from. Empty
+    # means reports are not signed (development). See app/fleet.py.
+    report_signing_secret: str = field(
+        default_factory=lambda: os.getenv("REPORT_SIGNING_SECRET", "")
+    )
+
     anthropic_api_key: str = field(default_factory=lambda: os.getenv("ANTHROPIC_API_KEY", ""))
     anthropic_model: str = field(
         default_factory=lambda: os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5")

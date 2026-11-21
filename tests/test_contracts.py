@@ -29,3 +29,79 @@ def test_api_alerts_match_alert_contract(client):
     client.post("/positions", json=make_position(connected=False, lat=None, lon=None))
     for alert in client.get("/alerts").json():
         jsonschema.validate(alert, schema)
+
+
+def test_attack_and_honest_trucks_match_position_contract():
+    from simulate import ATTACK_TRUCKS, HONEST_FLEET
+
+    schema = _schema("position.schema.json")
+    now = datetime.now(UTC)
+    for truck in ATTACK_TRUCKS + HONEST_FLEET[:3]:
+        run_state = {}
+        for tick in range(0, 40, 3):
+            report = build_report(truck, tick, now, run_state, signing_secret="test-secret")
+            if report is not None:  # a vanished tracker sends nothing
+                jsonschema.validate(report, schema)
+
+
+def test_every_alert_type_matches_alert_contract():
+    from app import agent, rules
+
+    schema = _schema("alert.schema.json")
+    assert set(schema["properties"]["type"]["enum"]) == set(agent.TEMPLATES)
+
+    far = {"network_lat": -28.2, "network_lon": 153.4}
+    gap = {"network_lat": -31.01173, "network_lon": 152.97916, "network_radius_m": 10_000}
+    silent = {"connected": False, "lat": None, "lon": None}
+    state = rules.TruckState()
+    alerts = [
+        rules.evaluate(make_position(_mock=far)),
+        rules.evaluate(
+            make_position(_mock={"outage_in_area": False}, timestamp="2026-11-20T03:00:00Z"),
+            0,
+            state,
+        ),
+        rules.evaluate(make_position(**silent)),
+        rules.evaluate(make_position(**silent, _mock={"outage_in_area": True})),
+        rules.check_integrity(make_position(), rules.TruckState(), "+61499999999"),
+    ]
+    gap_state = rules.TruckState()
+    rules.evaluate(make_position(lat=-31.01173, lon=152.97916, _mock=gap), 0, gap_state)
+    alerts.append(
+        rules.evaluate(
+            make_position(**silent, timestamp="2026-11-20T03:01:00Z", _mock=gap), 0, gap_state
+        )
+    )
+    for minute in (1, 2):
+        alerts.append(
+            rules.evaluate(
+                make_position(_mock={}, timestamp=f"2026-11-20T03:0{minute}:00Z"), 0, state
+            )
+        )
+    alerts.append(
+        rules.evaluate(make_position(_mock={"network_lat": -28.036, "network_lon": 153.4}))
+    )
+    seen = set()
+    for i, alert in enumerate(a for a in alerts if a):
+        jsonschema.validate({**alert, "id": i + 1}, schema)
+        seen.add(alert["type"])
+    assert seen == set(schema["properties"]["type"]["enum"])
+
+
+def test_server_fleet_registry_matches_the_demo_trucks():
+    from app import fleet
+
+    assert {t["id"]: t["phone"] for t in TRUCKS} == fleet.PRELOADED
+
+
+def test_simulator_and_backend_sign_the_same_fields():
+    from app import fleet
+    from simulate import canonical
+
+    now = datetime(2026, 11, 20, 3, 0, 0, 123456, tzinfo=UTC)
+    for truck in TRUCKS:
+        for tick in (0, 15, 25, 40):
+            report = build_report(truck, tick, now, {})
+            assert canonical(report) == fleet.canonical(report)
+    no_fix = {**make_position(lat=None, lon=None), "fix": False, "seq": 3}
+    assert canonical(no_fix) == fleet.canonical(no_fix)

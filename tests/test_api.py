@@ -50,3 +50,120 @@ def test_reset_clears_state(client):
     client.post("/reset")
     assert client.get("/alerts").json() == []
     assert client.get("/trucks").json() == []
+
+
+def test_report_with_another_sim_is_rejected(client):
+    # TRK-001 is registered to +61400000001 on the server.
+    forged = make_position(truck_id="TRK-001", device_phone="+61499999999")
+    body = client.post("/positions", json=forged).json()
+    assert body["status"] == "REPORT_INTEGRITY"
+    assert body["new"] is True
+    assert client.get("/stats").json()["reports_rejected"] == 1
+    assert client.get("/trucks").json() == []  # the forged position is not shown
+
+
+def test_replayed_report_is_rejected(client):
+    first = make_position(timestamp="2026-11-20T03:00:00+00:00")
+    second = make_position(timestamp="2026-11-20T03:01:00+00:00")
+    assert client.post("/positions", json=first).json()["status"] == "ok"
+    assert client.post("/positions", json=second).json()["status"] == "ok"
+    replay = client.post("/positions", json=first).json()
+    assert replay["status"] == "REPORT_INTEGRITY"
+
+
+def test_malformed_reports_get_422_not_500(client):
+    bad = [
+        make_position(lat=None),  # lon without lat
+        make_position(timestamp="yesterday"),
+        make_position(timestamp="2026-11-20T03:00:00"),  # no timezone
+        make_position(truck_id="<img src=x onerror=alert(1)>"),
+        make_position(lat=123.0),
+        {"truck_id": "TRK-X"},
+    ]
+    for report in bad:
+        assert client.post("/positions", json=report).status_code == 422, report
+
+
+def test_spoofing_alert_stays_until_acknowledged(client):
+    far = {"network_lat": -28.2, "network_lon": 153.4, "outage_in_area": False}
+    client.post("/positions", json=make_position(timestamp="2026-11-20T03:00:00+00:00", _mock=far))
+    later = make_position(timestamp="2026-11-20T03:01:00+00:00")
+    assert client.post("/positions", json=later).json()["status"] == "GPS_SPOOFING"
+    assert client.post("/trucks/TRK-TEST/ack").status_code == 200
+    again = make_position(timestamp="2026-11-20T03:02:00+00:00")
+    assert client.post("/positions", json=again).json()["status"] == "ok"
+
+
+def test_ack_unknown_truck_is_404(client):
+    assert client.post("/trucks/NOPE/ack").status_code == 404
+
+
+def test_mock_block_is_ignored_outside_mock_mode(client, monkeypatch):
+    from datetime import UTC, datetime
+
+    from app import main, telstra_client
+
+    seen = {}
+
+    def fake_evaluate(pos, *args):
+        seen.update(pos)
+        return None
+
+    monkeypatch.setattr(telstra_client, "MODE", "sandbox")
+    monkeypatch.setattr(main.rules, "evaluate", fake_evaluate)
+    report = make_position(timestamp=datetime.now(UTC).isoformat())
+    assert client.post("/positions", json=report).status_code == 200
+    assert seen["_mock"] is None
+
+
+def test_signed_reports(client, monkeypatch):
+    from app import fleet
+    from simulate import sign
+
+    monkeypatch.setattr(fleet, "SIGNING_SECRET", "test-secret")
+    good = sign(make_position(timestamp="2026-11-20T03:00:00+00:00", seq=1), "test-secret")
+    assert client.post("/positions", json=good).json()["status"] == "ok"
+
+    unsigned = make_position(timestamp="2026-11-20T03:01:00+00:00", seq=2)
+    assert client.post("/positions", json=unsigned).json()["status"] == "REPORT_INTEGRITY"
+
+    tampered = sign(make_position(timestamp="2026-11-20T03:02:00+00:00", seq=3), "test-secret")
+    tampered["lat"] = -28.5
+    assert client.post("/positions", json=tampered).json()["status"] == "REPORT_INTEGRITY"
+
+    other_key = sign(make_position(timestamp="2026-11-20T03:03:00+00:00", seq=4), "wrong-secret")
+    assert client.post("/positions", json=other_key).json()["status"] == "REPORT_INTEGRITY"
+
+
+def test_clock_runs_the_watchdog(client):
+    client.post("/positions", json=make_position(timestamp="2026-11-20T03:00:00+00:00"))
+    assert client.post("/clock", json={"now": "2026-11-20T03:02:00+00:00"}).json()["alerts"] == []
+    new = client.post("/clock", json={"now": "2026-11-20T03:04:00+00:00"}).json()["alerts"]
+    assert [a["type"] for a in new] == ["JAMMING_SUSPECTED"]
+    truck = client.get("/trucks").json()[0]
+    assert truck["status"] == "JAMMING_SUSPECTED"
+    assert truck["connected"] is False
+    assert client.get("/stats").json()["signal_losses"] == 1
+    # Still silent a minute later: same incident, no new alert.
+    assert client.post("/clock", json={"now": "2026-11-20T03:05:00+00:00"}).json()["alerts"] == []
+    back = make_position(timestamp="2026-11-20T03:06:00+00:00")
+    assert client.post("/positions", json=back).json()["status"] == "ok"
+
+
+def test_clock_is_mock_mode_only(client, monkeypatch):
+    from app import telstra_client
+
+    monkeypatch.setattr(telstra_client, "MODE", "sandbox")
+    assert client.post("/clock", json={"now": "2026-11-20T03:00:00+00:00"}).status_code == 404
+
+
+def test_trucks_carry_their_network_trail(client):
+    for minute in range(3):
+        report = make_position(
+            timestamp=f"2026-11-20T03:0{minute}:00+00:00",
+            lat=-28.0 - 0.01 * minute,
+            _mock={"network_lat": -28.0 - 0.01 * minute, "network_lon": 153.4},
+        )
+        client.post("/positions", json=report)
+    trail = client.get("/trucks").json()[0]["network_trail"]
+    assert trail[0] == [-28.0, 153.4]

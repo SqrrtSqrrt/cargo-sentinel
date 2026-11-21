@@ -11,11 +11,19 @@
     "timestamp": { "type": "string", "format": "date-time" },
     "type": {
       "type": "string",
-      "enum": ["GPS_SPOOFING", "JAMMING_SUSPECTED", "LOCATION_UNCERTAIN", "KNOWN_OUTAGE"]
+      "enum": [
+        "GPS_SPOOFING",
+        "JAMMING_SUSPECTED",
+        "LOCATION_UNCERTAIN",
+        "LOCATION_UNVERIFIABLE",
+        "REPORT_INTEGRITY",
+        "KNOWN_OUTAGE",
+        "COVERAGE_GAP"
+      ]
     },
     "severity": { "type": "string", "enum": ["high", "medium", "info"] },
     "risk_score": { "type": "integer", "minimum": 0, "maximum": 100 },
-    "explanation": { "type": "string", "description": "One plain-English sentence written by the AI agent." },
+    "explanation": { "type": "string", "description": "One plain-English sentence written by the AI agent, followed by the evidence." },
     "reported_position": {
       "type": ["object", "null"],
       "properties": { "lat": { "type": "number" }, "lon": { "type": "number" } }
@@ -26,9 +34,27 @@
       "properties": {
         "lat": { "type": "number" },
         "lon": { "type": "number" },
-        "radius_m": { "type": "number" }
+        "radius_m": { "type": "number" },
+        "last_location_time": {
+          "type": ["string", "null"],
+          "format": "date-time",
+          "description": "When the network located the device (CAMARA lastLocationTime). Null if not given."
+        }
       }
     },
-    "apis_used": { "type": "array", "items": { "type": "string" } }
+    "apis_used": { "type": "array", "items": { "type": "string" } },
+    "evidence": {
+      "type": "array",
+      "description": "What led to the alert. Positive points count towards an alert, negative points against.",
+      "items": {
+        "type": "object",
+        "required": ["kind", "points", "summary"],
+        "properties": {
+          "kind": { "type": "string", "examples": ["NETWORK_MISMATCH", "FROZEN_GPS", "WRONG_SIM"] },
+          "points": { "type": "number" },
+          "summary": { "type": "string" }
+        }
+      }
+    }
   }
 }

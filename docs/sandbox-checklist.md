@@ -1,0 +1,20 @@
+# Sandbox checklist
+
+Things the detection logic assumes about the Telstra APIs that nobody has
+checked yet. Do them on day one of sandbox access, in order. Save each raw
+response, with the phone number and coordinates changed, in
+`tests/fixtures/telstra/`, keeping the existing file names where they apply.
+
+| # | Question | How to check | If the answer differs |
+|---|---|---|---|
+| V1 | Exact paths and versions of the 4 APIs. Is Loss of Connectivity CAMARA Device Reachability, or Telstra-specific? | The curl commands the sandbox generates | Change `VERIFY_PATH`, `RETRIEVE_PATH` and `OUTAGES_PATH` in `telstra_client.py` |
+| V2 | Does Location Verification still answer UNKNOWN, or return 422 UNABLE_TO_LOCATE? | Verify a SIM that is switched off | Both are handled already. Note which one in the README |
+| V3 | Minimum radius accepted by Location Verification | Try 500, 1000, 2000 and 5000 m | Set `VERIFY_MIN_RADIUS_M` in `rules.py` |
+| V4 | Radii actually returned, CIRCLE or POLYGON, behaviour of `lastLocationTime`, is `maxAge=0` accepted? | Retrieve the same SIM 20 times, in a city and in a rural area if possible | Replace the radii in the simulator's `ZONES` and rerun `--report` |
+| V5 | How often is the device inside the returned radius (68%? 95%?) | Ask the Telstra mentors, or compare with a phone's GPS | If ~68%: raise `MISMATCH_BANDS` to about (1.0, 2.5, 4.0) |
+| V6 | Latency, quotas and price per call | Time 50 calls, read the sandbox terms | Decides whether every report can be checked. Otherwise check every N reports, and more often in WATCH |
+| V7 | Network Availability: parameters and fields (area, technology, start, end). Are LTE-M and NB-IoT included? | Query a postcode with a known outage | Fix `_START_KEYS`, `_END_KEYS` and `outages()` in `telstra_client.py`, and replace `outages.json` |
+| V8 | Loss of Connectivity: event format and **measured latency**. Can it tell a clean detach from a radio loss? | Put a SIM in airplane mode, then in a Faraday bag, and time the event | Add the webhook `POST /events/connectivity`. The latency goes straight into the jamming row of the threat model |
+| V9 | Token type and consent rules for fleet SIMs | Sandbox docs | Settings in `config.py` |
+| V10 | Are sandbox positions real or simulated? | Retrieve a SIM whose position you know | If simulated: V4 and V5 must come from the mentors, not the sandbox |
+| V11 | Are Device Reachability, Device Swap or Region Device Count available too? | API catalogue | Device Swap would cover the "SIM moved to another modem" attack |
