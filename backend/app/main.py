@@ -7,6 +7,7 @@ Run from the backend/ folder:
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
 import threading
 from collections import defaultdict
@@ -14,7 +15,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -79,6 +80,27 @@ class PositionReport(BaseModel):
         return self
 
 
+class ConnectivityEvent(BaseModel):
+    """A Loss of Connectivity event (CloudEvent, CAMARA Device Reachability Status).
+
+    contracts/connectivity-event.schema.json. The format is an assumption until
+    checked on the sandbox (docs/sandbox-checklist.md, V8).
+    """
+
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+    id: str = Field(min_length=1, max_length=200)
+    type: str = Field(min_length=1, max_length=200)
+    time: datetime
+    data: dict
+    mock: dict | None = Field(default=None, alias="_mock")
+
+    @model_validator(mode="after")
+    def _check(self) -> ConnectivityEvent:
+        _aware(self.time)
+        return self
+
+
 class ClockTick(BaseModel):
     now: datetime
 
@@ -111,6 +133,8 @@ _open: dict[str, str] = {}
 _open_integrity: set[str] = set()
 # Last answer per truck, returned again when the same report is delivered twice.
 _last_result: dict[str, dict] = {}
+# Ids of connectivity events already handled (the network may deliver twice).
+_seen_events: dict[str, None] = {}
 
 
 @app.get("/")
@@ -129,7 +153,7 @@ def _ingest(report: PositionReport) -> dict:
     if telstra_client.MODE != "mock":
         pos["_mock"] = None  # never let a client tell us what the network "sees"
     truck_id = pos["truck_id"]
-    state = states.setdefault(truck_id, rules.TruckState())
+    state = _state(truck_id)
 
     ts = rules.parse_ts(pos["timestamp"])
     if ts == state.last_ts and truck_id in _last_result:
@@ -181,6 +205,65 @@ def _ingest(report: PositionReport) -> dict:
     return _remember(truck_id, {"status": status, "alert": alert, "new": is_new})
 
 
+def _state(truck_id: str) -> rules.TruckState:
+    if truck_id not in states:
+        states[truck_id] = rules.TruckState(iccid=fleet.iccid(truck_id))
+    return states[truck_id]
+
+
+def _silence_alert(truck_id: str, state: rules.TruckState, alert: dict | None) -> bool:
+    """Record a silence alert raised outside a report. True if it is a new alert."""
+    if alert is None:
+        return False
+    stats["telstra_errors"] += state.api_errors
+    entry = trucks.setdefault(truck_id, {"truck_id": truck_id, "lat": None, "lon": None})
+    if entry.get("connected", True):
+        stats["signal_losses"] += 1
+    entry.update(
+        connected=False,
+        status=alert["type"],
+        level=state.level,
+        network_position=alert["network_position"],
+    )
+    return _open_if_new(truck_id, alert)
+
+
+@app.post("/events/connectivity")
+def connectivity_event(event: ConnectivityEvent, authorization: str | None = Header(None)):
+    """Loss of Connectivity webhook: the network says a device dropped off or came back."""
+    if settings.loc_webhook_token:
+        expected = f"Bearer {settings.loc_webhook_token}"
+        if not hmac.compare_digest((authorization or "").encode(), expected.encode()):
+            raise HTTPException(status_code=401, detail="bad or missing bearer token")
+    elif telstra_client.MODE != "mock":
+        # Anyone could fake a disconnection and flood the dispatcher.
+        raise HTTPException(status_code=503, detail="LOC_WEBHOOK_TOKEN is not set")
+
+    phone = (event.data.get("device") or {}).get("phoneNumber")
+    with _lock:
+        truck_id = fleet.truck_for_phone(phone)
+        if truck_id is None:
+            return {"status": "ignored", "reason": "unknown device"}
+        if event.id in _seen_events:
+            return {"status": "duplicate"}
+        _seen_events[event.id] = None
+        while len(_seen_events) > 1000:
+            _seen_events.pop(next(iter(_seen_events)))
+
+        state = _state(truck_id)
+        mock = event.mock if telstra_client.MODE == "mock" else None
+        if event.type == telstra_client.EVENT_DISCONNECTED:
+            alert = rules.evaluate_disconnect(
+                truck_id, phone, event.time, repeats[truck_id], state, fleet_view, mock
+            )
+            is_new = _silence_alert(truck_id, state, alert)
+            return {"status": alert["type"] if alert else "ok", "alert": alert, "new": is_new}
+        if event.type in (telstra_client.EVENT_REACHABLE_DATA, telstra_client.EVENT_REACHABLE_SMS):
+            rules.note_reachable(state)
+            return {"status": "noted"}
+        return {"status": "ignored", "reason": "event type not handled"}
+
+
 def sweep(now: datetime) -> list[dict]:
     """Watchdog: raise silence alerts for trucks that stopped reporting. Returns new alerts."""
     new = []
@@ -189,19 +272,7 @@ def sweep(now: datetime) -> list[dict]:
         if phone is None:
             continue
         alert = rules.evaluate_missing(truck_id, phone, now, repeats[truck_id], state, fleet_view)
-        if alert is None:
-            continue
-        stats["telstra_errors"] += state.api_errors
-        entry = trucks.setdefault(truck_id, {"truck_id": truck_id, "lat": None, "lon": None})
-        if entry.get("connected", True):
-            stats["signal_losses"] += 1
-        entry.update(
-            connected=False,
-            status=alert["type"],
-            level=state.level,
-            network_position=alert["network_position"],
-        )
-        if _open_if_new(truck_id, alert):
+        if _silence_alert(truck_id, state, alert):
             new.append(alert)
     return new
 
@@ -295,6 +366,7 @@ def reset():
         _open.clear()
         _open_integrity.clear()
         _last_result.clear()
+        _seen_events.clear()
         fleet.reset()
         for k in stats:
             stats[k] = 0

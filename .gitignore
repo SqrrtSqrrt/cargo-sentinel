@@ -12,3 +12,4 @@ venv/
 coverage.xml
 htmlcov/
 *.zip
+sandbox-report.json

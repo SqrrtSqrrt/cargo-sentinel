@@ -91,6 +91,13 @@ WATCHDOG_EVERY = timedelta(minutes=1)
 RECONNECT_SPEED_KMH = 110
 RECONNECT_MIN_JUMP_M = 2_000
 
+# --- Device (Cisco Control Center) ---------------------------------------------
+# How often the SIM's device (IMEI) and status are checked while all is well.
+# Also checked when a silence starts and when the tracker comes back.
+DEVICE_CHECK_EVERY = timedelta(minutes=30)
+# Control Center SIM statuses that mean "in service" (to confirm, V12).
+ACTIVE_SIM_STATUSES = {"ACTIVATED"}
+
 # --- Fleet consensus -----------------------------------------------------------
 # Another truck had signal inside a "known gap" this recently: no grace period.
 GAP_CONTRADICTED_WITHIN = timedelta(minutes=30)
@@ -197,6 +204,13 @@ class TruckState:
     silence: Silence | None = None
     # mock block of the last report, reused when the watchdog checks a silent truck
     last_mock: dict | None = None
+    # SIM identity (from the fleet registry) and the device it should be in
+    iccid: str | None = None
+    expected_imei: str | None = None
+    last_device_check: datetime | None = None
+    device_problem: list | None = None
+    # the network last said the SIM is reachable (Loss of Connectivity events)
+    network_reachable: bool | None = None
     # last network fixes, for the map when the GPS is not trusted
     network_trail: deque = field(default_factory=lambda: deque(maxlen=TRAIL_LEN))
     # Telstra API failures while handling the last report
@@ -264,6 +278,11 @@ def acknowledge(state: TruckState) -> None:
     state.decisive = False
     state.recent_positive.clear()
     state.consistent_streak = 0
+    if state.device_problem:
+        # The operator confirmed the device change (e.g. a replaced tracker):
+        # the next check binds the new IMEI.
+        state.device_problem = None
+        state.expected_imei = None
 
 
 # --- Entry point ---------------------------------------------------------------
@@ -327,7 +346,42 @@ def evaluate_missing(
     }
     # The silence started with the last thing we heard. last_ts is left alone,
     # so a late report from the tracker is still accepted.
-    return _evaluate_silence(pos, now, state, repeat_count, fleet, start=state.last_ts)
+    return _evaluate_silence(
+        pos, now, state, repeat_count, fleet, start=state.last_ts, trigger="watchdog"
+    )
+
+
+def evaluate_disconnect(
+    truck_id: str,
+    phone: str,
+    when: datetime,
+    repeat_count: int = 0,
+    state: TruckState | None = None,
+    fleet: FleetView | None = None,
+    mock: dict | None = None,
+) -> dict | None:
+    """Loss of Connectivity event: the network says the device dropped off at `when`."""
+    state = state if state is not None else TruckState()
+    state.api_errors = 0
+    state.network_reachable = False
+    if mock is not None:
+        state.last_mock = mock
+    pos = {
+        "truck_id": truck_id,
+        "device_phone": phone,
+        "timestamp": when.isoformat(),
+        "connected": False,
+        "lat": None,
+        "lon": None,
+        "postcode": state.last_trusted_postcode,
+        "_mock": state.last_mock,
+    }
+    return _evaluate_silence(pos, when, state, repeat_count, fleet, start=when, trigger="event")
+
+
+def note_reachable(state: TruckState) -> None:
+    """The network says the SIM is reachable again. Only real reports end a silence."""
+    state.network_reachable = True
 
 
 # --- Layers 1-2: evidence and score ----------------------------------------------
@@ -341,7 +395,7 @@ def _evaluate_report(pos: dict, ts: datetime, state: TruckState, repeat_count: i
     has_gps = lat is not None and lon is not None and pos.get("fix") is not False
 
     apis: list[str] = []
-    evidence: list[dict] = []
+    evidence: list[dict] = _device_evidence(pos, ts, state, apis, force=reconnecting)
     if has_gps:
         evidence += _track_evidence(state, ts, lat, lon, reconnecting)
         net_evidence, consistent, new_fix = _network_evidence(pos, ts, state, apis)
@@ -575,6 +629,9 @@ def _update_score(state: TruckState, evidence: list[dict], consistent: bool) -> 
 
 
 def _decide(pos: dict, state: TruckState, evidence: list[dict], apis: list[str], repeat_count):
+    if state.device_problem:
+        shown = _merge_evidence(state.device_problem, evidence)
+        return _alert(pos, "DEVICE_TAMPERING", "high", apis, repeat_count, state, shown)
     if state.level == "ALERT":
         shown = _merge_evidence(state.recent_positive, evidence)
         strength = int(min(10, max(0, state.score - ALERT_SCORE)))
@@ -603,30 +660,44 @@ def _evaluate_silence(
     repeat_count: int,
     fleet: FleetView | None = None,
     start: datetime | None = None,
+    trigger: str = "report",
 ):
+    """`trigger`: a `connected: false` report, a Loss of Connectivity event, or the watchdog."""
     mock = pos.get("_mock")
     truck_id = pos["truck_id"]
-    watchdog = start is not None
-    if state.silence is None:
-        state.silence = Silence(start=start or ts, via_watchdog=watchdog)
+    new_silence = state.silence is None
+    if new_silence:
+        state.silence = Silence(start=start or ts, via_watchdog=trigger == "watchdog")
         place = _recent_trusted(state, state.silence.start)
         if fleet is not None and place is not None:
             fleet.note("silence", state.silence.start, place[0], place[1], truck_id)
     silence = state.silence
     silence.last_check = ts
     silent_min = (ts - silence.start).total_seconds() / 60
-    if watchdog:
+    if trigger == "watchdog":
         apis = ["Network Availability"]
+        summary = f"no report for {silent_min:.0f} min and no Loss of Connectivity event"
+        if state.network_reachable:
+            summary += ", although the network last said the SIM is reachable"
+        evidence = [_ev("NO_REPORTS", 0, summary)]
+    elif trigger == "event":
+        apis = ["Loss of Connectivity", "Network Availability"]
         evidence = [
             _ev(
-                "NO_REPORTS",
+                "LOSS_OF_CONNECTIVITY",
                 0,
-                f"no report for {silent_min:.0f} min and no Loss of Connectivity event",
+                f"Telstra reported the device disconnected at {silence.start:%H:%M} UTC",
             )
         ]
     else:
         apis = ["Loss of Connectivity", "Network Availability"]
         evidence = []
+
+    # Someone may have deactivated the SIM or moved it to another device.
+    _device_evidence(pos, ts, state, apis, force=new_silence)
+    if state.device_problem:
+        shown = _merge_evidence(state.device_problem, evidence)
+        return _alert(pos, "DEVICE_TAMPERING", "high", apis, repeat_count, evidence=shown)
 
     if silence.escalated is not None:
         return _jamming(pos, state, apis, silence.escalated, repeat_count)
@@ -751,6 +822,49 @@ def _evaluate_silence(
 
     evidence.append(_ev("UNEXPLAINED_SILENCE", 0, "no known outage or coverage gap explains it"))
     return _escalate(pos, state, apis, evidence, repeat_count)
+
+
+def _device_evidence(
+    pos: dict, ts: datetime, state: TruckState, apis: list[str], force: bool = False
+) -> list[dict]:
+    """Check with Control Center that the SIM is still active and in the same device.
+
+    Runs every DEVICE_CHECK_EVERY, or at once with `force` (a silence starts, the
+    tracker comes back). The first IMEI seen is taken as the truck's device.
+    """
+    due = (
+        force
+        or state.last_device_check is None
+        or ts - state.last_device_check >= DEVICE_CHECK_EVERY
+    )
+    if not due:
+        return []
+    details = telstra.device_details(state.iccid, pos.get("_mock"))
+    if isinstance(details, NetworkUnavailable):
+        _note_unavailable(state, details)
+        return []
+    state.last_device_check = ts
+    apis.append("Control Center")
+    problems = []
+    if details.imei:
+        if state.expected_imei is None:
+            state.expected_imei = details.imei
+        elif details.imei != state.expected_imei:
+            problems.append(
+                _ev(
+                    "IMEI_CHANGED",
+                    0,
+                    f"the truck's SIM is now in another device (IMEI ending "
+                    f"{details.imei[-4:]} instead of {state.expected_imei[-4:]})",
+                )
+            )
+    if details.status and details.status not in ACTIVE_SIM_STATUSES:
+        problems.append(
+            _ev("SIM_NOT_ACTIVE", 0, f"Control Center reports the SIM as {details.status}")
+        )
+    if problems:
+        state.device_problem = problems
+    return problems
 
 
 def _recent_trusted(state: TruckState, silence_start: datetime) -> tuple[float, float] | None:

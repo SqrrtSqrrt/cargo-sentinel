@@ -42,6 +42,8 @@
         "network_radius_m": { "type": "number", "description": "Network accuracy. Defaults to 1500." },
         "location_time": { "type": "string", "format": "date-time", "description": "When the network located the device. Defaults to now." },
         "unable_to_locate": { "type": "boolean", "description": "The network can't locate the SIM (CAMARA 422 UNABLE_TO_LOCATE)." },
+        "imei": { "type": "string", "description": "IMEI of the device the SIM is in, as Cisco Control Center would report it." },
+        "sim_status": { "type": "string", "description": "SIM status in Control Center. Defaults to ACTIVATED." },
         "outage_in_area": { "type": "boolean" },
         "outage_start": { "type": "string", "format": "date-time" },
         "outage_end": { "type": "string", "format": "date-time" }

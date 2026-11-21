@@ -31,6 +31,10 @@ PRELOADED = {
     "TRK-004": "+61400000004",
 }
 
+# ICCID of each truck's SIM, for Cisco Control Center (keyed by ICCID). Fill
+# from provisioning; without it the IMEI check is skipped in sandbox mode.
+ICCIDS: dict[str, str] = {}
+
 SIGNING_SECRET = settings.report_signing_secret
 
 _bound: dict[str, str] = {}
@@ -45,6 +49,21 @@ def expected_phone(truck_id: str, reported_phone: str) -> str:
 
 def registered_phone(truck_id: str) -> str | None:
     return PRELOADED.get(truck_id) or _bound.get(truck_id)
+
+
+def truck_for_phone(phone: str | None) -> str | None:
+    """Which truck a SIM belongs to, for events the network sends by phone number."""
+    if not phone:
+        return None
+    for table in (PRELOADED, _bound):
+        for truck_id, registered in table.items():
+            if registered == phone:
+                return truck_id
+    return None
+
+
+def iccid(truck_id: str) -> str | None:
+    return ICCIDS.get(truck_id)
 
 
 def device_key(truck_id: str) -> bytes | None:

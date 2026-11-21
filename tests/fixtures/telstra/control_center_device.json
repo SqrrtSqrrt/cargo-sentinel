@@ -1,0 +1,11 @@
+{
+  "iccid": "8961000000000000001",
+  "imsi": "505010000000001",
+  "msisdn": "61400000099",
+  "imei": "356938035643809",
+  "status": "ACTIVATED",
+  "ratePlan": "IoT Fleet 1MB",
+  "communicationPlan": "Data LTE-M",
+  "customer": null,
+  "dateActivated": "2026-10-01 08:00:00.000+0000"
+}

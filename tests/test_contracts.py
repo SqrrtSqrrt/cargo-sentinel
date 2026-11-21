@@ -81,6 +81,15 @@ def test_every_alert_type_matches_alert_contract():
     alerts.append(
         rules.evaluate(make_position(_mock={"network_lat": -28.036, "network_lon": 153.4}))
     )
+    device_state = rules.TruckState()
+    with_imei = {"network_lat": -28.0, "network_lon": 153.4, "imei": "356938035643809"}
+    rules.evaluate(make_position(_mock=with_imei), 0, device_state)
+    swapped = {**with_imei, "imei": "351111111111111"}
+    alerts.append(
+        rules.evaluate(
+            make_position(_mock=swapped, timestamp="2026-11-20T04:00:00Z"), 0, device_state
+        )
+    )
     seen = set()
     for i, alert in enumerate(a for a in alerts if a):
         jsonschema.validate({**alert, "id": i + 1}, schema)
@@ -105,3 +114,14 @@ def test_simulator_and_backend_sign_the_same_fields():
             assert canonical(report) == fleet.canonical(report)
     no_fix = {**make_position(lat=None, lon=None), "fix": False, "seq": 3}
     assert canonical(no_fix) == fleet.canonical(no_fix)
+
+
+def test_simulator_events_match_connectivity_event_contract():
+    from simulate import connectivity_event
+
+    schema = _schema("connectivity-event.schema.json")
+    report = build_report(TRUCKS[2], 25, datetime.now(UTC), {})
+    assert report["connected"] is False
+    jsonschema.validate(connectivity_event(report), schema)
+    fixture = Path(__file__).parent / "fixtures" / "telstra" / "event_disconnected.json"
+    jsonschema.validate(json.loads(fixture.read_text()), schema)

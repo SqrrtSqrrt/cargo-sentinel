@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "connectivity-event.schema.json",
+  "title": "Loss of Connectivity event",
+  "description": "Sent by the network (or the simulator) to POST /events/connectivity. Assumed to be a CAMARA Device Reachability Status CloudEvent; to verify on the sandbox (V8). Outside mock mode it must carry the bearer token set in LOC_WEBHOOK_TOKEN.",
+  "type": "object",
+  "required": ["id", "type", "time", "data"],
+  "properties": {
+    "id": { "type": "string", "description": "Unique per event. Repeated ids are ignored." },
+    "source": { "type": "string" },
+    "specversion": { "type": "string", "examples": ["1.0"] },
+    "type": {
+      "type": "string",
+      "examples": [
+        "org.camaraproject.device-reachability-status-subscriptions.v0.reachability-disconnected",
+        "org.camaraproject.device-reachability-status-subscriptions.v0.reachability-data"
+      ]
+    },
+    "time": { "type": "string", "format": "date-time" },
+    "datacontenttype": { "type": "string" },
+    "data": {
+      "type": "object",
+      "required": ["device"],
+      "properties": {
+        "device": {
+          "type": "object",
+          "properties": { "phoneNumber": { "type": "string" } }
+        },
+        "subscriptionId": { "type": "string" }
+      }
+    },
+    "_mock": {
+      "type": "object",
+      "description": "Simulator only: what the mocked network sees at that moment (same fields as in position reports). Ignored outside mock mode."
+    }
+  }
+}
