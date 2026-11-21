@@ -49,7 +49,13 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script>
-    const API = new URLSearchParams(location.search).get("api") || "http://localhost:8000";
+    // The dashboard only talks to the backends listed here; ?api= picks one of
+    // them. A link with ?api=https://elsewhere must not point it at someone
+    // else's server (fake alerts, acknowledgements sent to an attacker).
+    // Add your deployment's API origin to this list.
+    const ALLOWED_APIS = ["http://localhost:8000", "http://127.0.0.1:8000"];
+    const requestedApi = new URLSearchParams(location.search).get("api");
+    const API = ALLOWED_APIS.find(origin => origin === requestedApi) || ALLOWED_APIS[0];
     const COLORS = {
       ok: "#1d9e75", GPS_SPOOFING: "#e24b4a", JAMMING_SUSPECTED: "#e24b4a", REPORT_INTEGRITY: "#e24b4a", DEVICE_TAMPERING: "#e24b4a",
       LOCATION_UNCERTAIN: "#ba7517", LOCATION_UNVERIFIABLE: "#ba7517", KNOWN_OUTAGE: "#378add", COVERAGE_GAP: "#378add",
