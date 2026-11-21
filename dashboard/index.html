@@ -25,6 +25,9 @@
     .alert summary { cursor: pointer; color: #555; }
     .alert ul { margin: 4px 0 0; padding-left: 18px; }
     .pts { font-variant-numeric: tabular-nums; color: #555; }
+    .todo { margin: 6px 0 0; padding-left: 18px; font-size: 12px; }
+    .ack { margin-top: 6px; font: inherit; font-size: 12px; padding: 3px 10px; border: 1px solid #c33; border-radius: 4px; background: #fff; color: #c33; cursor: pointer; }
+    .acked { margin-top: 6px; font-size: 11px; color: #1d9e75; }
     .empty { color: #999; font-size: 13px; }
   </style>
 </head>
@@ -38,6 +41,8 @@
       <div class="stat"><b id="s-alerts">0</b><span>alerts raised</span></div>
       <div class="stat"><b id="s-losses">0</b><span>signal drops</span></div>
       <div class="stat"><b id="s-avoided">0</b><span>false alarms avoided</span></div>
+      <div class="stat"><b id="s-notified">0</b><span>dispatcher notified</span></div>
+      <div class="stat"><b id="s-escalated">0</b><span>escalated, no ack</span></div>
     </div>
     <div id="alerts"><div class="empty">No alerts yet. Start the simulator.</div></div>
   </aside>
@@ -69,6 +74,8 @@
         document.getElementById("s-alerts").textContent = stats.alerts_raised;
         document.getElementById("s-losses").textContent = stats.signal_losses;
         document.getElementById("s-avoided").textContent = stats.false_alarms_avoided;
+        document.getElementById("s-notified").textContent = stats.notifications ?? 0;
+        document.getElementById("s-escalated").textContent = stats.escalations ?? 0;
       } catch (e) {
         console.log("Backend not reachable yet", e);
       }
@@ -112,6 +119,26 @@
       return `<details data-id="${esc(a.id)}"${open ? " open" : ""}><summary>Evidence (${evidence.length})</summary><ul>${items}</ul></details>`;
     }
 
+    function drawActions(a) {
+      const todo = (a.actions || []).map(x => `<li>${esc(x)}</li>`).join("");
+      let ack = "";
+      if (a.severity === "high") {
+        ack = a.acknowledged_at
+          ? `<div class="acked">Acknowledged ${esc(new Date(a.acknowledged_at).toLocaleTimeString())}</div>`
+          : `<button class="ack" data-truck="${esc(a.truck_id)}">Acknowledge</button>`;
+      }
+      return (todo ? `<ul class="todo">${todo}</ul>` : "") + ack;
+    }
+
+    // Acknowledging stops the escalation and clears the truck's alert level.
+    document.getElementById("alerts").addEventListener("click", async e => {
+      const truck = e.target.dataset && e.target.dataset.truck;
+      if (!truck) return;
+      e.target.disabled = true;
+      await fetch(`${API}/trucks/${encodeURIComponent(truck)}/ack`, { method: "POST" });
+      refresh();
+    });
+
     function drawAlerts(alerts) {
       const box = document.getElementById("alerts");
       if (!alerts.length) return;
@@ -121,6 +148,7 @@
         <div class="alert ${esc(a.severity)}">
           <b>${esc(a.truck_id)}</b> · ${esc(a.type.replaceAll("_", " ").toLowerCase())} · risk ${esc(a.risk_score)}
           <div>${esc(a.explanation.split(" Evidence: ")[0])}</div>
+          ${drawActions(a)}
           ${drawEvidence(a, opened.has(String(a.id)))}
           <div class="meta">${esc(new Date(a.timestamp).toLocaleTimeString())} · ${esc((a.apis_used || []).join(", ") || "integrity checks")}</div>
         </div>`).join("");

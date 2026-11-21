@@ -44,6 +44,16 @@
       }
     },
     "apis_used": { "type": "array", "items": { "type": "string" } },
+    "actions": {
+      "type": "array",
+      "description": "What the dispatcher should do now, for this kind of alert (app/dispatch.py).",
+      "items": { "type": "string" }
+    },
+    "acknowledged_at": {
+      "type": ["string", "null"],
+      "format": "date-time",
+      "description": "When an operator acknowledged the truck's incident (POST /trucks/{id}/ack)."
+    },
     "evidence": {
       "type": "array",
       "description": "What led to the alert. Positive points count towards an alert, negative points against.",

@@ -240,3 +240,53 @@ def test_demo_is_the_same_with_loss_of_connectivity_events(client):
         1,
         2,
     )
+
+
+def _spoofing_for(client, minutes, start=0):
+    """TRK-TEST keeps reporting a position 22 km off what the network sees."""
+    far = {"network_lat": -28.2, "network_lon": 153.4, "outage_in_area": False}
+    bodies = []
+    for minute in range(start, start + minutes):
+        report = make_position(timestamp=f"2026-11-20T03:{minute:02d}:00+00:00", _mock=far)
+        bodies.append(client.post("/positions", json=report).json())
+    return bodies
+
+
+def test_high_alert_notifies_and_escalates_without_ack(client):
+    bodies = _spoofing_for(client, 1)
+    assert bodies[0]["alert"]["actions"]  # the playbook comes with the alert
+    assert client.get("/stats").json()["notifications"] == 1
+    _spoofing_for(client, 5, start=1)  # same incident, minutes 1 to 5
+    notes = client.get("/notifications").json()
+    assert [n["channel"] for n in notes] == ["escalation", "dispatch"]
+    assert client.get("/stats").json()["escalations"] == 1
+
+
+def test_ack_stops_the_escalation_and_marks_the_alert(client):
+    _spoofing_for(client, 1)
+    assert client.post("/trucks/TRK-TEST/ack").status_code == 200
+    spoofing = [a for a in client.get("/alerts").json() if a["type"] == "GPS_SPOOFING"]
+    assert spoofing[0]["acknowledged_at"] is not None
+    client.post("/clock", json={"now": "2026-11-20T03:02:00+00:00"})
+    assert client.get("/stats").json()["escalations"] == 0
+
+
+def test_new_alert_for_the_same_truck_keeps_the_escalation_clock(client):
+    _spoofing_for(client, 1)  # GPS_SPOOFING at 03:00, never acknowledged
+    # The truck then goes quiet: the watchdog adds a jamming alert at 03:04,
+    # and the escalation still fires 5 min after the first alert.
+    client.post("/clock", json={"now": "2026-11-20T03:04:00+00:00"})
+    client.post("/clock", json={"now": "2026-11-20T03:05:00+00:00"})
+    assert client.get("/stats").json()["escalations"] == 1
+
+
+def test_jamming_that_resolves_itself_is_not_escalated(client):
+    client.post("/positions", json=make_position(timestamp="2026-11-20T03:00:00+00:00"))
+    silent = make_position(
+        timestamp="2026-11-20T03:01:00+00:00", connected=False, lat=None, lon=None
+    )
+    assert client.post("/positions", json=silent).json()["status"] == "JAMMING_SUSPECTED"
+    back = make_position(timestamp="2026-11-20T03:03:00+00:00")
+    assert client.post("/positions", json=back).json()["status"] == "ok"
+    client.post("/clock", json={"now": "2026-11-20T03:10:00+00:00"})
+    assert client.get("/stats").json()["escalations"] == 0

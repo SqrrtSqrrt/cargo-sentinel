@@ -52,6 +52,21 @@ class Settings:
     # Connectivity webhook). Required outside mock mode.
     loc_webhook_token: str = field(default_factory=lambda: os.getenv("LOC_WEBHOOK_TOKEN", ""))
 
+    # Action step (app/dispatch.py). Without URLs, notifications stay in the
+    # outbox (GET /notifications). Slack incoming webhooks work as they are.
+    dispatch_webhook_url: str = field(default_factory=lambda: os.getenv("DISPATCH_WEBHOOK_URL", ""))
+    escalation_webhook_url: str = field(
+        default_factory=lambda: os.getenv("ESCALATION_WEBHOOK_URL", "")
+    )
+    dispatch_notify_medium: bool = field(
+        default_factory=lambda: (
+            os.getenv("DISPATCH_NOTIFY_MEDIUM", "false").lower() in ("1", "true", "yes")
+        )
+    )
+    escalate_after_min: float = field(
+        default_factory=lambda: float(os.getenv("ESCALATE_AFTER_MIN", "5"))
+    )
+
     # Cisco Control Center (SIM and device details). Optional: without
     # credentials the IMEI and SIM status checks are skipped in sandbox mode.
     control_center_base_url: str = field(

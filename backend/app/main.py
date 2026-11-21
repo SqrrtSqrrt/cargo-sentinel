@@ -19,7 +19,7 @@ from fastapi import FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from . import fleet, rules, telstra_client
+from . import dispatch, fleet, rules, telstra_client
 from .config import settings
 
 log = logging.getLogger("cargo-sentinel")
@@ -118,6 +118,7 @@ alerts: list[dict] = []
 repeats: dict[str, int] = defaultdict(int)
 states: dict[str, rules.TruckState] = {}
 fleet_view = rules.FleetView()
+dispatcher = dispatch.Dispatcher()
 stats = {
     "positions": 0,
     "signal_losses": 0,
@@ -125,6 +126,8 @@ stats = {
     "false_alarms_avoided": 0,
     "reports_rejected": 0,
     "telstra_errors": 0,
+    "notifications": 0,
+    "escalations": 0,
 }
 
 # Only one alert of a given type per truck until the situation changes.
@@ -189,6 +192,8 @@ def _ingest(report: PositionReport) -> dict:
         is_new = _open_if_new(truck_id, alert)
     else:
         _open.pop(truck_id, None)
+        dispatcher.resolved(truck_id)
+    _escalate(ts)
 
     trucks[truck_id] = {
         "truck_id": truck_id,
@@ -274,7 +279,12 @@ def sweep(now: datetime) -> list[dict]:
         alert = rules.evaluate_missing(truck_id, phone, now, repeats[truck_id], state, fleet_view)
         if _silence_alert(truck_id, state, alert):
             new.append(alert)
+    _escalate(now)
     return new
+
+
+def _escalate(now: datetime) -> None:
+    stats["escalations"] += len(dispatcher.escalate(now))
 
 
 @app.post("/clock")
@@ -310,12 +320,15 @@ def _open_if_new(truck_id: str, alert: dict) -> bool:
 
 def _record(alert: dict) -> None:
     alert["id"] = len(alerts) + 1
+    alert["acknowledged_at"] = None
     alerts.append(alert)
     if alert["severity"] == "info":
         stats["false_alarms_avoided"] += 1
     else:
         stats["alerts_raised"] += 1
         repeats[alert["truck_id"]] += 1
+    if dispatcher.on_alert(alert, rules.parse_ts(alert["timestamp"])):
+        stats["notifications"] += 1
 
 
 def _remember(truck_id: str, result: dict) -> dict:
@@ -339,7 +352,19 @@ def acknowledge(truck_id: str):
         rules.acknowledge(state)
         _open.pop(truck_id, None)
         _open_integrity.discard(truck_id)
+        dispatcher.acknowledge(truck_id)
+        when = datetime.now(UTC).isoformat()
+        for alert in alerts:
+            if alert["truck_id"] == truck_id and alert["acknowledged_at"] is None:
+                alert["acknowledged_at"] = when
         return {"status": "acknowledged", "truck_id": truck_id}
+
+
+@app.get("/notifications")
+def list_notifications(limit: int = 50):
+    """What the Action step sent (or would have sent, without webhooks), newest first."""
+    with _lock:
+        return list(reversed(dispatcher.outbox))[:limit]
 
 
 @app.get("/alerts")
@@ -356,13 +381,14 @@ def get_stats():
 
 @app.post("/reset")
 def reset():
-    global fleet_view
+    global fleet_view, dispatcher
     with _lock:
         trucks.clear()
         alerts.clear()
         repeats.clear()
         states.clear()
         fleet_view = rules.FleetView()
+        dispatcher = dispatch.Dispatcher()
         _open.clear()
         _open_integrity.clear()
         _last_result.clear()
