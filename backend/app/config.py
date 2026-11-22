@@ -29,6 +29,31 @@ VALID_ENVS = {"development", "sandbox", "demo"}
 VALID_MODES = {"mock", "sandbox"}
 
 
+# The four Telstra APIs. The TDev portal issues one Client ID / Client Secret
+# pair per API, read from TELSTRA_<NAME>_CLIENT_ID and TELSTRA_<NAME>_CLIENT_SECRET.
+TELSTRA_APIS = (
+    "LOCATION_VERIFICATION",
+    "LOCATION_RETRIEVAL",
+    "NETWORK_AVAILABILITY",
+    "LOSS_OF_CONNECTIVITY",
+)
+
+
+def _telstra_credentials() -> dict[str, tuple[str, str, str]]:
+    """API name -> (client id, client secret, scope), for the APIs that have a pair.
+
+    TELSTRA_CLIENT_ID / TELSTRA_CLIENT_SECRET, if set, apply to any API without its own.
+    """
+    shared = (os.getenv("TELSTRA_CLIENT_ID", ""), os.getenv("TELSTRA_CLIENT_SECRET", ""))
+    creds = {}
+    for api in TELSTRA_APIS:
+        client_id = os.getenv(f"TELSTRA_{api}_CLIENT_ID", "") or shared[0]
+        secret = os.getenv(f"TELSTRA_{api}_CLIENT_SECRET", "") or shared[1]
+        if client_id and secret:
+            creds[api] = (client_id, secret, os.getenv(f"TELSTRA_{api}_SCOPE", ""))
+    return creds
+
+
 def _csv(value: str) -> list[str]:
     return [v.strip() for v in value.split(",") if v.strip()]
 
@@ -47,7 +72,16 @@ class Settings:
     telstra_base_url: str = field(
         default_factory=lambda: os.getenv("TELSTRA_BASE_URL", "https://tapi.telstra.com")
     )
+    # Either a ready-made bearer token, or client credentials exchanged for one.
     telstra_token: str = field(default_factory=lambda: os.getenv("TELSTRA_TOKEN", ""))
+    telstra_credentials: dict = field(default_factory=_telstra_credentials)
+    # TODO(V9): Telstra documents this URL for its messaging APIs; confirm it on
+    # the portal page of each IoT API, with the scope it needs.
+    telstra_token_url: str = field(
+        default_factory=lambda: os.getenv(
+            "TELSTRA_TOKEN_URL", "https://tapi.telstra.com/v2/oauth/token"
+        )
+    )
     # Bearer token Telstra must send to POST /events/connectivity (Loss of
     # Connectivity webhook). Required outside mock mode.
     loc_webhook_token: str = field(default_factory=lambda: os.getenv("LOC_WEBHOOK_TOKEN", ""))
@@ -97,8 +131,11 @@ class Settings:
             raise ValueError(
                 f"TELSTRA_MODE must be one of {sorted(VALID_MODES)}, got {self.telstra_mode!r}"
             )
-        if self.telstra_mode == "sandbox" and not self.telstra_token:
-            raise ValueError("TELSTRA_MODE=sandbox needs TELSTRA_TOKEN to be set")
+        if self.telstra_mode == "sandbox" and not (self.telstra_token or self.telstra_credentials):
+            raise ValueError(
+                "TELSTRA_MODE=sandbox needs TELSTRA_TOKEN, or TELSTRA_<API>_CLIENT_ID and "
+                "TELSTRA_<API>_CLIENT_SECRET (see .env.example)"
+            )
 
 
 settings = Settings()

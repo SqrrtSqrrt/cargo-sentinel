@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
 
 from app import telstra_client as tc  # noqa: E402
-from app.config import settings  # noqa: E402
+from app.config import TELSTRA_APIS, settings  # noqa: E402
 
 FIXTURES = ROOT / "tests" / "fixtures" / "telstra" / "recorded"
 PHONE_RE = re.compile(r"\+?\d{8,15}")
@@ -69,6 +69,16 @@ class Recorder:
 def check(args, rec: Recorder) -> dict:
     """Run every check and return the findings, keyed by checklist item."""
     found: dict = {}
+
+    # V9: can we get a token for each API? (Tokens are never printed.)
+    auth = {}
+    for api in TELSTRA_APIS:
+        token = tc._token(api)
+        if isinstance(token, tc.NetworkUnavailable):
+            auth[api] = token.reason
+        else:
+            auth[api] = "static TELSTRA_TOKEN" if tc.TOKEN else "token obtained"
+    found["V9_auth"] = auth
     lat, lon = args.lat, args.lon
 
     # V1 + V4: paths work, what Retrieval returns, over several calls

@@ -34,6 +34,8 @@ from .config import settings
 MODE = settings.telstra_mode
 BASE_URL = settings.telstra_base_url
 TOKEN = settings.telstra_token
+CREDENTIALS = settings.telstra_credentials
+TOKEN_URL = settings.telstra_token_url
 TIMEOUT_S = 10
 
 # TODO(V1): confirm paths and versions against the sandbox curl commands.
@@ -58,7 +60,7 @@ CC_DEVICE_PATH = "/v1/devices/{iccid}"
 MOCK_DEFAULT_RADIUS_M = 1500
 
 # Reasons that mean our side or Telstra's platform failed, not the device.
-_API_ERROR_REASONS = {"TIMEOUT", "NETWORK_ERROR", "BAD_RESPONSE"}
+_API_ERROR_REASONS = {"TIMEOUT", "NETWORK_ERROR", "BAD_RESPONSE", "AUTH_FAILED", "NO_CREDENTIALS"}
 
 
 @dataclass(frozen=True)
@@ -192,15 +194,61 @@ def _cc_client() -> httpx.Client:
     return _cc_http
 
 
-def _headers() -> dict:
-    return {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"}
+# api name -> (access token, monotonic time it expires)
+_tokens: dict[str, tuple[str, float]] = {}
+
+
+def _token(api: str) -> str | NetworkUnavailable:
+    """A bearer token for one of config.TELSTRA_APIS.
+
+    TELSTRA_TOKEN wins if set. Otherwise the API's client credentials are
+    exchanged (OAuth 2 client credentials grant) and the token is reused until
+    a minute before it expires. Neither secrets nor tokens are ever recorded.
+    """
+    if TOKEN:
+        return TOKEN
+    cached = _tokens.get(api)
+    if cached and time.monotonic() < cached[1]:
+        return cached[0]
+    creds = CREDENTIALS.get(api)
+    if not creds:
+        return NetworkUnavailable("NO_CREDENTIALS")
+    client_id, secret, scope = creds
+    form = {"grant_type": "client_credentials", "client_id": client_id, "client_secret": secret}
+    if scope:
+        form["scope"] = scope
+    try:
+        r = _client().post(TOKEN_URL, data=form, timeout=TIMEOUT_S)
+        body = r.json() if r.status_code < 400 else {}
+    except (httpx.HTTPError, ValueError):
+        return NetworkUnavailable("AUTH_FAILED")
+    token = body.get("access_token") if isinstance(body, dict) else None
+    if not token:
+        return NetworkUnavailable("AUTH_FAILED")
+    try:
+        lifetime = float(body.get("expires_in", 3600))
+    except (TypeError, ValueError):
+        lifetime = 3600.0
+    _tokens[api] = (token, time.monotonic() + max(lifetime - 60, 0))
+    return token
 
 
 def _request(
-    method: str, path: str, client: httpx.Client | None = None, **kwargs
+    method: str,
+    path: str,
+    client: httpx.Client | None = None,
+    api: str = "LOCATION_VERIFICATION",
+    **kwargs,
 ) -> dict | list | NetworkUnavailable:
+    """Call a Telstra API (or Control Center with its own `client`)."""
     if client is None:
-        client, kwargs["headers"] = _client(), _headers()
+        token = _token(api)
+        if isinstance(token, NetworkUnavailable):
+            last_exchange.clear()
+            last_exchange.update(method=method, path=path, error=token.reason)
+            return token
+        client = _client()
+        kwargs["headers"] = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
     last_exchange.clear()
     last_exchange.update(method=method, path=path, request=kwargs.get("json"))
     started = time.monotonic()
@@ -288,7 +336,7 @@ def verify_location(
     }
     if max_age_s is not None:
         body["maxAge"] = max_age_s
-    data = _request("POST", VERIFY_PATH, json=body)
+    data = _request("POST", VERIFY_PATH, api="LOCATION_VERIFICATION", json=body)
     if isinstance(data, NetworkUnavailable):
         if data.reason == "UNABLE_TO_FULFILL_MAX_AGE" and max_age_s is not None:
             # No fix that fresh: take any age, the caller checks lastLocationTime.
@@ -322,7 +370,7 @@ def retrieve_location(
     body: dict = {"device": {"phoneNumber": phone}}
     if max_age_s is not None:
         body["maxAge"] = max_age_s
-    data = _request("POST", RETRIEVE_PATH, json=body)
+    data = _request("POST", RETRIEVE_PATH, api="LOCATION_RETRIEVAL", json=body)
     if isinstance(data, NetworkUnavailable):
         if data.reason == "UNABLE_TO_FULFILL_MAX_AGE" and max_age_s is not None:
             return retrieve_location(phone, mock, None)
@@ -375,7 +423,7 @@ def outages(postcode: str | None, mock: dict | None) -> list[Outage] | NetworkUn
 
     if not postcode:
         return NetworkUnavailable("NO_AREA")
-    data = _request("GET", OUTAGES_PATH, params={"postcode": postcode})
+    data = _request("GET", OUTAGES_PATH, api="NETWORK_AVAILABILITY", params={"postcode": postcode})
     if isinstance(data, NetworkUnavailable):
         return data
     items = data.get("outages", []) if isinstance(data, dict) else data
@@ -438,7 +486,7 @@ def subscribe_connectivity(
             "accessTokenType": "bearer",
             "accessTokenExpiresUtc": expires,
         }
-    data = _request("POST", REACHABILITY_SUBSCRIPTIONS_PATH, json=body)
+    data = _request("POST", REACHABILITY_SUBSCRIPTIONS_PATH, api="LOSS_OF_CONNECTIVITY", json=body)
     if isinstance(data, NetworkUnavailable):
         return data
     sub_id = data.get("id") if isinstance(data, dict) else None

@@ -78,6 +78,7 @@ def sandbox(monkeypatch):
             return handler(request)
 
         monkeypatch.setattr(tc, "MODE", "sandbox")
+        monkeypatch.setattr(tc, "TOKEN", "test-token")
         transport = httpx.MockTransport(recording)
         monkeypatch.setattr(
             tc, "_http", httpx.Client(base_url="https://sandbox.test", transport=transport)
@@ -258,3 +259,85 @@ def test_last_exchange_is_recorded_for_the_sandbox_script(sandbox):
     assert tc.last_exchange["status"] == 422
     assert tc.last_exchange["response"]["code"] == "LOCATION_RETRIEVAL.UNABLE_TO_LOCATE"
     assert tc.last_exchange["path"] == tc.RETRIEVE_PATH
+
+
+# --- Authentication: client credentials -----------------------------------------
+
+
+@pytest.fixture
+def oauth(monkeypatch):
+    """Sandbox mode with per-API client credentials instead of a static token."""
+    seen = {"token_calls": [], "api_calls": []}
+
+    def handler(request):
+        if request.url.path == "/v2/oauth/token":
+            form = dict(x.split("=", 1) for x in request.content.decode().split("&"))
+            seen["token_calls"].append(form)
+            token = f"token-for-{form['client_id']}"
+            return httpx.Response(200, json={"access_token": token, "expires_in": "3599"})
+        seen["api_calls"].append((request.url.path, request.headers["authorization"]))
+        return httpx.Response(200, json=fixture("retrieve_circle.json"))
+
+    monkeypatch.setattr(tc, "MODE", "sandbox")
+    monkeypatch.setattr(tc, "TOKEN", "")
+    monkeypatch.setattr(tc, "TOKEN_URL", "https://auth.test/v2/oauth/token")
+    monkeypatch.setattr(
+        tc,
+        "CREDENTIALS",
+        {
+            "LOCATION_RETRIEVAL": ("lr-id", "lr-secret", ""),
+            "LOCATION_VERIFICATION": ("lv-id", "lv-secret", "LV_SCOPE"),
+        },
+    )
+    monkeypatch.setattr(tc, "_tokens", {})
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(tc, "_http", httpx.Client(base_url="https://t.test", transport=transport))
+    return seen
+
+
+def test_client_credentials_are_exchanged_once_per_api(oauth):
+    tc.retrieve_location(PHONE, None)
+    tc.retrieve_location(PHONE, None)
+    assert len(oauth["token_calls"]) == 1  # cached until it expires
+    form = oauth["token_calls"][0]
+    assert form["grant_type"] == "client_credentials"
+    assert (form["client_id"], form["client_secret"]) == ("lr-id", "lr-secret")
+    assert oauth["api_calls"][0][1] == "Bearer token-for-lr-id"
+
+
+def test_each_api_uses_its_own_credentials_and_scope(oauth):
+    tc.retrieve_location(PHONE, None)
+    tc.verify_location(PHONE, -28.0, 153.4, 2000, None)
+    assert [f["client_id"] for f in oauth["token_calls"]] == ["lr-id", "lv-id"]
+    assert oauth["token_calls"][1]["scope"] == "LV_SCOPE"
+
+
+def test_expired_token_is_renewed(oauth, monkeypatch):
+    tc.retrieve_location(PHONE, None)
+    token, _ = tc._tokens["LOCATION_RETRIEVAL"]
+    monkeypatch.setitem(tc._tokens, "LOCATION_RETRIEVAL", (token, 0.0))  # already expired
+    tc.retrieve_location(PHONE, None)
+    assert len(oauth["token_calls"]) == 2
+
+
+def test_api_without_credentials_is_unavailable_not_a_crash(oauth):
+    assert tc.outages("2450", None) == tc.NetworkUnavailable("NO_CREDENTIALS")
+    assert oauth["api_calls"] == []
+
+
+def test_refused_credentials(monkeypatch, oauth):
+    def refuse(request):
+        return httpx.Response(401, json={"error": "invalid_client"})
+
+    monkeypatch.setattr(tc, "_http", httpx.Client(transport=httpx.MockTransport(refuse)))
+    result = tc.retrieve_location(PHONE, None)
+    assert result == tc.NetworkUnavailable("AUTH_FAILED")
+    assert result.is_api_error
+    assert "secret" not in str(tc.last_exchange)
+
+
+def test_static_token_wins(oauth, monkeypatch):
+    monkeypatch.setattr(tc, "TOKEN", "hand-made")
+    tc.retrieve_location(PHONE, None)
+    assert oauth["token_calls"] == []
+    assert oauth["api_calls"][0][1] == "Bearer hand-made"
