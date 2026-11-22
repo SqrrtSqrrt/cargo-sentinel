@@ -173,15 +173,17 @@ def test_garbage_answer_returns_instead_of_raising(sandbox):
 
 
 def test_outages_are_parsed(sandbox):
-    calls = sandbox(reply(200, "outages.json"))
-    found = tc.outages("2450", None)
-    assert found == [
-        tc.Outage(
-            datetime(2026, 11, 20, 2, 30, tzinfo=UTC), datetime(2026, 11, 20, 4, 0, tzinfo=UTC)
-        ),
-        tc.Outage(datetime(2026, 11, 20, 1, 0, tzinfo=UTC), None),
-    ]
-    assert calls[0].url.params["postcode"] == "2450"
+    sandbox(reply(200, "outages.json"))
+    found = tc.outages("3000", None, "Melbourne")
+    assert len(found) == 2  # the `current` list only
+    first, second = found
+    # "2026-05-11 13:00:00 Australia/Melbourne" is UTC+10 in May
+    assert first.start == datetime(2026, 5, 11, 3, 0, tzinfo=UTC)
+    assert first.end == datetime(2026, 5, 15, 5, 0, tzinfo=UTC)
+    assert (first.technology, first.planned, first.cause) == ("4G", True, "Planned Maintenance")
+    assert tc.area_contains(first.area, -37.8135, 144.9708)
+    assert second.end is None  # ongoing
+    assert second.technology == "5G"
 
 
 def test_outages_need_an_area(sandbox):
@@ -321,7 +323,7 @@ def test_expired_token_is_renewed(oauth, monkeypatch):
 
 
 def test_api_without_credentials_is_unavailable_not_a_crash(oauth):
-    assert tc.outages("2450", None) == tc.NetworkUnavailable("NO_CREDENTIALS")
+    assert tc.outages("2450", None, "Coffs Harbour") == tc.NetworkUnavailable("NO_CREDENTIALS")
     assert oauth["api_calls"] == []
 
 
@@ -356,10 +358,10 @@ def test_postcode_to_state():
 
 def test_outage_request_matches_the_portal(sandbox):
     calls = sandbox(reply(200, "outages.json"))
-    found = tc.outages("3000", None)
+    found = tc.outages("3000", None, "Melbourne")
     request = calls[0]
     assert request.url.path == "/network-availability/v1/status"
-    assert dict(request.url.params) == {"postcode": "3000", "state": "VIC"}
+    assert dict(request.url.params) == {"suburb": "Melbourne", "state": "VIC", "postcode": "3000"}
     for header in ("accept", "accept-charset", "content-language", "correlation-id"):
         assert header in request.headers
     assert found[1].end is None  # ongoing outage: end_timestamp is null
@@ -367,6 +369,27 @@ def test_outage_request_matches_the_portal(sandbox):
 
 def test_each_request_gets_its_own_correlation_id(sandbox):
     calls = sandbox(reply(200, "outages.json"))
-    tc.outages("3000", None)
-    tc.outages("3000", None)
+    tc.outages("3000", None, "Melbourne")
+    tc.outages("3000", None, "Melbourne")
     assert calls[0].headers["correlation-id"] != calls[1].headers["correlation-id"]
+
+
+def test_outage_times_and_areas():
+    assert tc.parse_outage_time("2026-11-20 13:00:00 Australia/Sydney") == datetime(
+        2026, 11, 20, 2, 0, tzinfo=UTC
+    )  # daylight saving: UTC+11
+    assert tc.parse_outage_time("2026-11-20T02:00:00Z") == datetime(2026, 11, 20, 2, 0, tzinfo=UTC)
+    assert tc.parse_outage_time("2026-11-20 13:00:00 Mars/Olympus") is None
+    square = tc.parse_wkt_area(
+        "POLYGON ((153.0 -28.0, 153.1 -28.0, 153.1 -28.1, 153.0 -28.1, 153.0 -28.0))"
+    )
+    assert tc.area_contains(square, -28.05, 153.05)
+    assert not tc.area_contains(square, -28.5, 153.05)
+    assert tc.area_contains(square, -28.11, 153.05, margin_m=3000)  # just outside, within margin
+
+
+def test_outage_lookup_needs_suburb_state_and_postcode(sandbox):
+    calls = sandbox(reply(200, "outages.json"))
+    assert tc.outages("3000", None) == tc.NetworkUnavailable("NO_AREA")
+    assert tc.outages("30000", None, "Melbourne") == tc.NetworkUnavailable("NO_AREA")
+    assert calls == []

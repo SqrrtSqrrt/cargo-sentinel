@@ -77,6 +77,11 @@ UNVERIFIABLE_AFTER_REPORTS = 3
 OUTAGE_GRACE = timedelta(minutes=15)
 # An outage only excuses a silence if it started before it (or about then).
 OUTAGE_START_TOLERANCE = timedelta(minutes=5)
+# Network technologies the trackers use (LTE-M rides on 4G). An outage tagged
+# with another technology only, such as 5G, does not explain their silence.
+TRACKER_TECHNOLOGIES = {"4G", "LTE", "LTE-M", "NB-IOT", "CAT-M1"}
+# When an outage comes with its affected area, the truck must be in it, give or take this.
+OUTAGE_AREA_MARGIN_M = 3_000
 # Deadline in a coverage gap = usual crossing time (p95) times this.
 GAP_DEADLINE_FACTOR = 1.5
 # The last network-confirmed position must be this recent to place a truck in a gap.
@@ -201,6 +206,7 @@ class TruckState:
     # (timestamp, lat, lon) of the last report the network confirmed
     last_trusted: tuple | None = None
     last_trusted_postcode: str | None = None
+    last_trusted_suburb: str | None = None
     silence: Silence | None = None
     # mock block of the last report, reused when the watchdog checks a silent truck
     last_mock: dict | None = None
@@ -414,6 +420,7 @@ def _evaluate_report(pos: dict, ts: datetime, state: TruckState, repeat_count: i
         if consistent:
             state.last_trusted = (ts, lat, lon)
             state.last_trusted_postcode = pos.get("postcode")
+            state.last_trusted_suburb = pos.get("suburb")
             if fleet is not None:
                 fleet.note("confirmed", ts, lat, lon, pos["truck_id"])
 
@@ -705,15 +712,20 @@ def _evaluate_silence(
     # The area comes from the last report the network confirmed, not from the
     # tracker's own claim (and a jammed tracker can't send one anyway).
     postcode = state.last_trusted_postcode or pos.get("postcode")
-    found = telstra.outages(postcode, mock)
+    suburb = state.last_trusted_suburb or pos.get("suburb")
+    found = telstra.outages(postcode, mock, suburb)
     if isinstance(found, NetworkUnavailable):
         _note_unavailable(state, found)
         evidence.append(
             _ev("OUTAGE_LOOKUP_FAILED", 0, f"outages could not be checked: {_describe(found)}")
         )
         found = []
+    place = _recent_trusted(state, silence.start)
     covering = [
-        o for o in found if o.start is None or o.start <= silence.start + OUTAGE_START_TOLERANCE
+        o
+        for o in found
+        if (o.start is None or o.start <= silence.start + OUTAGE_START_TOLERANCE)
+        and _outage_affects_tracker(o, place)
     ]
 
     if covering:
@@ -750,7 +762,6 @@ def _evaluate_silence(
         )
         return _alert(pos, "KNOWN_OUTAGE", "info", apis, repeat_count, evidence=evidence)
 
-    place = _recent_trusted(state, silence.start)
     gap = coverage.gap_near(*place) if place else None
     if gap is not None:
         other = None
@@ -865,6 +876,15 @@ def _device_evidence(
     if problems:
         state.device_problem = problems
     return problems
+
+
+def _outage_affects_tracker(outage, place: tuple[float, float] | None) -> bool:
+    """Does this outage explain the tracker's silence? Right technology, right place."""
+    if outage.technology and outage.technology.upper() not in TRACKER_TECHNOLOGIES:
+        return False
+    if outage.area and place is not None:
+        return telstra.area_contains(outage.area, place[0], place[1], OUTAGE_AREA_MARGIN_M)
+    return True
 
 
 def _recent_trusted(state: TruckState, silence_start: datetime) -> tuple[float, float] | None:

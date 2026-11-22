@@ -80,10 +80,6 @@ def check(args, rec: Recorder) -> dict:
             auth[api] = "static TELSTRA_TOKEN" if tc.TOKEN else "token obtained"
     found["V9_auth"] = auth
 
-    # V1: the gateway answers (Network Availability health check)
-    health = tc.network_availability_health()
-    rec.record("network_availability_health", health)
-    found["V1_network_availability_health"] = tc.last_exchange.get("status") or repr(health)
     lat, lon = args.lat, args.lon
 
     # V1 + V4: paths work, what Retrieval returns, over several calls
@@ -136,7 +132,7 @@ def check(args, rec: Recorder) -> dict:
 
     # V7: Network Availability format
     if args.postcode:
-        outages = tc.outages(args.postcode, None)
+        outages = tc.outages(args.postcode, None, args.suburb)
         rec.record("outages", outages)
         found["V7_outages"] = repr(outages)
 
@@ -161,6 +157,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--lat", type=float, help="where the test SIM is (default: its fix)")
     parser.add_argument("--lon", type=float)
     parser.add_argument("--postcode", help="a postcode to query for outages (V7)")
+    parser.add_argument("--suburb", help="the suburb of that postcode (V7)")
     parser.add_argument("--sink-url", help="public URL of POST /events/connectivity (V8)")
     parser.add_argument("--iccid", help="ICCID of the test SIM, for Control Center (V12)")
     parser.add_argument("--repeat", type=int, default=10, help="retrievals for V4 and V6")

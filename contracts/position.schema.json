@@ -25,6 +25,7 @@
     "lat": { "type": ["number", "null"], "minimum": -90, "maximum": 90, "description": "GPS latitude reported by the tracker. Null when disconnected or without a GPS fix." },
     "lon": { "type": ["number", "null"], "minimum": -180, "maximum": 180, "description": "GPS longitude reported by the tracker. Null when disconnected or without a GPS fix." },
     "postcode": { "type": "string", "maxLength": 10, "description": "Postcode of the current area, used for outage lookups.", "examples": ["2430"] },
+    "suburb": { "type": "string", "maxLength": 64, "description": "Suburb or town of the current area. Network Availability needs it with the postcode.", "examples": ["Coffs Harbour"] },
     "seq": { "type": "integer", "minimum": 0, "description": "Optional. Increases with every report; a repeated or lower value is rejected as a replay." },
     "fix": { "type": "boolean", "description": "Optional. false when the GPS receiver has no fix (lat/lon are then ignored)." },
     "power": { "type": "string", "enum": ["main", "battery", "lost"], "description": "Optional. Tracker power source. Not used by the rules yet." },

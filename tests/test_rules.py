@@ -464,3 +464,18 @@ def test_no_control_center_data_means_no_device_check():
     state = rules.TruckState()
     assert rules.evaluate(at(0, _mock=net()), 0, state) is None
     assert state.last_device_check is None
+
+
+def test_outage_must_match_the_tracker_technology_and_place():
+    here = (-28.05, 153.05)
+    square = telstra_client.parse_wkt_area(
+        "POLYGON ((153.0 -28.0, 153.1 -28.0, 153.1 -28.1, 153.0 -28.1, 153.0 -28.0))"
+    )
+    elsewhere = telstra_client.parse_wkt_area(
+        "POLYGON ((150.0 -33.0, 150.1 -33.0, 150.1 -33.1, 150.0 -33.1, 150.0 -33.0))"
+    )
+    outage = telstra_client.Outage
+    assert rules._outage_affects_tracker(outage(technology="4G", area=square), here)
+    assert not rules._outage_affects_tracker(outage(technology="5G"), here)
+    assert not rules._outage_affects_tracker(outage(technology="4G", area=elsewhere), here)
+    assert rules._outage_affects_tracker(outage(), None)  # nothing to check against

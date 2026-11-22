@@ -23,10 +23,12 @@ What is known and what is assumed (docs/sandbox-checklist.md has the list):
 from __future__ import annotations
 
 import math
+import re
 import time
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
@@ -44,7 +46,6 @@ VERIFY_PATH = "/location-verification/v1/verify"
 RETRIEVE_PATH = "/location-retrieval/v0/retrieve"
 # From the TDev portal (22 Nov): GET /network-availability/v1/status?suburb=&state=&postcode=
 OUTAGES_PATH = "/network-availability/v1/status"
-NETWORK_AVAILABILITY_HEALTH_PATH = "/network-availability/v1/health-check"
 # TODO(V1, V8): Loss of Connectivity, assumed to be CAMARA Device Reachability Status.
 REACHABILITY_SUBSCRIPTIONS_PATH = "/device-reachability-status-subscriptions/v0/subscriptions"
 EVENT_PREFIX = "org.camaraproject.device-reachability-status-subscriptions.v0."
@@ -99,6 +100,10 @@ class DeviceDetails:
 class Outage:
     start: datetime | None = None
     end: datetime | None = None
+    technology: str | None = None  # "4G", "5G"
+    area: tuple | None = None  # rings of (lat, lon), from the WKT affected_area
+    planned: bool | None = None
+    cause: str | None = None
 
 
 @dataclass(frozen=True)
@@ -417,24 +422,16 @@ def parse_area(data: object) -> NetworkPosition | NetworkUnavailable:
 
 
 # --- Network Availability -----------------------------------------------------
+# Documented on the TDev portal (22 Nov): GET /network-availability/v1/status with
+# suburb, state and postcode, all required. The answer splits outages into past,
+# current, near_future and far_future. Times look like
+# "2026-05-13 00:03:00 Australia/Melbourne"; end_timestamp is null while ongoing.
+# Events may carry the affected area as a WKT MULTIPOLYGON.
 
-# The portal says `end_timestamp` is null while an outage is ongoing. The rest of
-# the response shape is not documented yet (V7), hence the tolerant parsing.
-_START_KEYS = ("start_timestamp", "startTime", "start", "startDate", "start_time")
-_END_KEYS = (
-    "end_timestamp",
-    "endTime",
-    "end",
-    "endDate",
-    "estimatedEndTime",
-    "estimatedRestorationTime",
-)
-_LIST_KEYS = ("outages", "data", "items", "results", "status")
-
-# Australian postcode ranges -> state, as the API takes `state` (QLD, NSW, ...).
+# Australian postcode ranges -> state code.
 _POSTCODE_STATES = (
     (200, 299, "ACT"),
-    (800, 999, "OT"),  # Northern Territory: the API's enum has no NT (to check, V7)
+    (800, 999, "NT"),
     (1000, 2599, "NSW"),
     (2600, 2618, "ACT"),
     (2619, 2899, "NSW"),
@@ -448,10 +445,11 @@ _POSTCODE_STATES = (
     (8000, 8999, "VIC"),
     (9000, 9999, "QLD"),
 )
+_LOCAL_TIME = re.compile(r"^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2})\s+([A-Za-z_]+/[A-Za-z_]+)$")
 
 
 def state_for_postcode(postcode: str | None) -> str | None:
-    if not postcode or not postcode.isdigit():
+    if not postcode or not postcode.isdigit() or len(postcode) != 4:
         return None
     number = int(postcode)
     for low, high, state in _POSTCODE_STATES:
@@ -460,8 +458,71 @@ def state_for_postcode(postcode: str | None) -> str | None:
     return None
 
 
-def outages(postcode: str | None, mock: dict | None) -> list[Outage] | NetworkUnavailable:
-    """Planned or unplanned Telstra outages in this area right now."""
+def parse_outage_time(value: object) -> datetime | None:
+    """ISO 8601, or Network Availability's "YYYY-MM-DD HH:MM:SS Area/City"."""
+    if isinstance(value, str):
+        match = _LOCAL_TIME.match(value.strip())
+        if match:
+            try:
+                local = datetime.strptime(match.group(1).replace("T", " "), "%Y-%m-%d %H:%M:%S")
+                return local.replace(tzinfo=ZoneInfo(match.group(2))).astimezone(UTC)
+            except (ValueError, ZoneInfoNotFoundError):
+                return None
+    return parse_time(value)
+
+
+def parse_wkt_area(value: object) -> tuple | None:
+    """WKT POLYGON / MULTIPOLYGON -> tuple of rings of (lat, lon). Holes count as area."""
+    if not isinstance(value, str):
+        return None
+    rings = []
+    for ring in re.findall(r"\(([^()]+)\)", value):
+        points = []
+        for pair in ring.split(","):
+            parts = pair.split()
+            if len(parts) >= 2:
+                try:
+                    lon, lat = float(parts[0]), float(parts[1])
+                except ValueError:
+                    return None
+                points.append((lat, lon))
+        if len(points) >= 3:
+            rings.append(tuple(points))
+    return tuple(rings) or None
+
+
+def _segment_distance_m(lat, lon, a, b) -> float:
+    """Distance from (lat, lon) to the segment a-b, on a local flat projection."""
+    k = math.cos(math.radians(lat))
+    ax, ay = (a[1] - lon) * k, a[0] - lat
+    bx, by = (b[1] - lon) * k, b[0] - lat
+    dx, dy = bx - ax, by - ay
+    t = 0.0 if dx == dy == 0 else max(0.0, min(1.0, -(ax * dx + ay * dy) / (dx * dx + dy * dy)))
+    return math.hypot(ax + t * dx, ay + t * dy) * 111_320
+
+
+def area_contains(area: tuple, lat: float, lon: float, margin_m: float = 0) -> bool:
+    """Is (lat, lon) inside one of the rings, or within `margin_m` of its edge?"""
+    for ring in area:
+        inside = False
+        j = len(ring) - 1
+        for i in range(len(ring)):
+            (yi, xi), (yj, xj) = ring[i], ring[j]
+            if (yi > lat) != (yj > lat) and lon < (xj - xi) * (lat - yi) / (yj - yi) + xi:
+                inside = not inside
+            j = i
+        if inside:
+            return True
+        edges = zip(ring, ring[1:] + ring[:1], strict=True)
+        if margin_m and any(_segment_distance_m(lat, lon, p, q) <= margin_m for p, q in edges):
+            return True
+    return False
+
+
+def outages(
+    postcode: str | None, mock: dict | None, suburb: str | None = None
+) -> list[Outage] | NetworkUnavailable:
+    """Telstra outages going on now in this area (the API's `current` list)."""
     if MODE == "mock":
         if mock and mock.get("outage_in_area"):
             return [
@@ -469,37 +530,28 @@ def outages(postcode: str | None, mock: dict | None) -> list[Outage] | NetworkUn
             ]
         return []
 
-    if not postcode:
-        return NetworkUnavailable("NO_AREA")
-    params = {"postcode": postcode}
     state = state_for_postcode(postcode)
-    if state:
-        params["state"] = state
+    if not (postcode and suburb and state):
+        return NetworkUnavailable("NO_AREA")  # the API needs all three
+    params = {"suburb": suburb, "state": state, "postcode": postcode}
     data = _request("GET", OUTAGES_PATH, api="NETWORK_AVAILABILITY", params=params)
     if isinstance(data, NetworkUnavailable):
         return data
-    items = data
-    if isinstance(data, dict):
-        items = next((data[k] for k in _LIST_KEYS if isinstance(data.get(k), list)), [])
+    items = data.get("current") if isinstance(data, dict) else None
     if not isinstance(items, list):
         return NetworkUnavailable("BAD_RESPONSE")
     return [
-        Outage(_first_time(item, _START_KEYS), _first_time(item, _END_KEYS))
+        Outage(
+            parse_outage_time(item.get("start_timestamp")),
+            parse_outage_time(item.get("end_timestamp")),
+            item.get("technology"),
+            parse_wkt_area(item.get("affected_area")),
+            item.get("is_planned"),
+            item.get("root_cause"),
+        )
         for item in items
         if isinstance(item, dict)
     ]
-
-
-def network_availability_health() -> dict | list | NetworkUnavailable:
-    """GET /network-availability/v1/health-check (the portal says no auth; it asks for one)."""
-    return _request("GET", NETWORK_AVAILABILITY_HEALTH_PATH, api="NETWORK_AVAILABILITY")
-
-
-def _first_time(item: dict, keys: tuple[str, ...]) -> datetime | None:
-    for key in keys:
-        if key in item:
-            return parse_time(item[key])
-    return None
 
 
 def outage_in_area(postcode: str | None, mock: dict | None) -> bool:

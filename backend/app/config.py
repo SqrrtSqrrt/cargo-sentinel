@@ -39,6 +39,11 @@ TELSTRA_APIS = (
 )
 
 
+# OAuth scope each API needs. Network Availability's comes from its TDev page
+# (22 Nov); the others are still to read off their pages (V9).
+DEFAULT_SCOPES = {"NETWORK_AVAILABILITY": "iot-naap-network-availability:read"}
+
+
 def _telstra_credentials() -> dict[str, tuple[str, str, str]]:
     """API name -> (client id, client secret, scope), for the APIs that have a pair.
 
@@ -50,7 +55,8 @@ def _telstra_credentials() -> dict[str, tuple[str, str, str]]:
         client_id = os.getenv(f"TELSTRA_{api}_CLIENT_ID", "") or shared[0]
         secret = os.getenv(f"TELSTRA_{api}_CLIENT_SECRET", "") or shared[1]
         if client_id and secret:
-            creds[api] = (client_id, secret, os.getenv(f"TELSTRA_{api}_SCOPE", ""))
+            scope = os.getenv(f"TELSTRA_{api}_SCOPE", "") or DEFAULT_SCOPES.get(api, "")
+            creds[api] = (client_id, secret, scope)
     return creds
 
 
@@ -78,11 +84,11 @@ class Settings:
     # Either a ready-made bearer token, or client credentials exchanged for one.
     telstra_token: str = field(default_factory=lambda: os.getenv("TELSTRA_TOKEN", ""))
     telstra_credentials: dict = field(default_factory=_telstra_credentials)
-    # TODO(V9): Telstra documents this URL for its messaging APIs; confirm it on
-    # the portal page of each IoT API, with the scope it needs.
+    # OIDC token endpoint from the Network Availability TDev page (22 Nov).
     telstra_token_url: str = field(
         default_factory=lambda: os.getenv(
-            "TELSTRA_TOKEN_URL", "https://tapi.telstra.com/v2/oauth/token"
+            "TELSTRA_TOKEN_URL",
+            "https://prod.okapi.ogw.evolve.okapi.telstra.com/og-network-auth-prod/api/realms/network-auth/protocol/openid-connect/token",
         )
     )
     # Bearer token Telstra must send to POST /events/connectivity (Loss of
