@@ -28,3 +28,18 @@ V5, V9, V10 and V11 need the docs or the Telstra mentors.
 | V10 | Are sandbox positions real or simulated? | Retrieve a SIM whose position you know | If simulated: V4 and V5 must come from the mentors, not the sandbox |
 | V11 | Are Device Reachability, Device Swap or Region Device Count available too? | API catalogue | Device Swap would cover the "SIM moved to another modem" attack without Control Center |
 | V12 | Cisco Control Center: can the team use it? Base URL, API version, credentials, the trucks' ICCIDs, the SIM status values | Ask Telstra, then run the script with `--iccid` | Set `CONTROL_CENTER_*` in `.env`, fill `fleet.ICCIDS`, adjust `CC_DEVICE_PATH` and `ACTIVE_SIM_STATUSES` |
+
+## Sandbox scenarios (TDev console, 22 Nov)
+
+The sandbox does not return real data. Each answer is a canned scenario,
+picked by the location you ask about. Network Availability:
+
+| Scenario | Example inputs (suburb, postcode) |
+|---|---|
+| Past issue | Chatswood NSW 2067, Box Hill VIC 3128, Surfers Paradise QLD 4217, Mount Gambier SA 5290, Scarborough WA 6019, Devonport TAS 7310, Gungahlin ACT 2912, Alice Springs NT 0870 |
+| Planned issue | Penrith NSW 2750, Geelong West VIC 3218, Toowoomba City QLD 4350, Prospect SA 5082, Joondalup WA 6027, Launceston TAS 7250, Tuggeranong ACT 2900, Palmerston NT 0830 |
+| Current issue | to copy from the console |
+| No records | to copy from the console |
+
+The console also lists SIM Swap and Device Swap. Device Swap could replace
+the Control Center IMEI check (V11).
