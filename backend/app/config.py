@@ -75,10 +75,12 @@ class Settings:
             "TELSTRA_MODE", "sandbox" if os.getenv("APP_ENV") == "sandbox" else "mock"
         )
     )
+    # Sandbox gateway, from the TDev console (22 Nov). Production keys use
+    # https://prod.okapi.ogw.evolve.okapi.telstra.com/mobility/products-api instead.
     telstra_base_url: str = field(
         default_factory=lambda: os.getenv(
             "TELSTRA_BASE_URL",
-            "https://prod.okapi.ogw.evolve.okapi.telstra.com/mobility/products-api",
+            "https://prod.okapi.ogw.evolve.okapi.telstra.com/telstradev/v1/sandbox",
         )
     )
     # Either a ready-made bearer token, or client credentials exchanged for one.
