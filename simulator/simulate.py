@@ -65,6 +65,18 @@ ROUTE = [
     (-33.8688, 151.2093, "2000"),  # Sydney
 ]
 
+# Suburb for each postcode, as Network Availability needs suburb + state + postcode.
+SUBURBS = {
+    "4000": "Brisbane",
+    "4217": "Surfers Paradise",
+    "2478": "Ballina",
+    "2460": "Grafton",
+    "2450": "Coffs Harbour",
+    "2444": "Port Macquarie",
+    "2300": "Newcastle",
+    "2000": "Sydney",
+}
+
 KM_PER_TICK = 1.5  # ~90 km/h, one tick = one minute
 DEFAULT_SEED = 7
 
@@ -482,6 +494,7 @@ def build_report(
         "lat": round(lat, 5),
         "lon": round(lon, 5),
         "postcode": postcode,
+        "suburb": SUBURBS[postcode],
         "seq": tick,
         "_mock": {"network_lat": net_lat, "network_lon": net_lon, "outage_in_area": False},
     }

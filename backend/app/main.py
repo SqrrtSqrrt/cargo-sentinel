@@ -66,6 +66,7 @@ class PositionReport(BaseModel):
     lat: float | None = Field(default=None, ge=-90, le=90)
     lon: float | None = Field(default=None, ge=-180, le=180)
     postcode: str | None = Field(default=None, max_length=10)
+    suburb: str | None = Field(default=None, max_length=64)
     seq: int | None = Field(default=None, ge=0)
     fix: bool | None = None
     power: Literal["main", "battery", "lost"] | None = None

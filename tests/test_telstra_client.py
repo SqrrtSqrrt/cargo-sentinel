@@ -78,6 +78,7 @@ def sandbox(monkeypatch):
             return handler(request)
 
         monkeypatch.setattr(tc, "MODE", "sandbox")
+        monkeypatch.setattr(tc, "TOKEN", "test-token")
         transport = httpx.MockTransport(recording)
         monkeypatch.setattr(
             tc, "_http", httpx.Client(base_url="https://sandbox.test", transport=transport)
@@ -172,15 +173,17 @@ def test_garbage_answer_returns_instead_of_raising(sandbox):
 
 
 def test_outages_are_parsed(sandbox):
-    calls = sandbox(reply(200, "outages.json"))
-    found = tc.outages("2450", None)
-    assert found == [
-        tc.Outage(
-            datetime(2026, 11, 20, 2, 30, tzinfo=UTC), datetime(2026, 11, 20, 4, 0, tzinfo=UTC)
-        ),
-        tc.Outage(datetime(2026, 11, 20, 1, 0, tzinfo=UTC), None),
-    ]
-    assert calls[0].url.params["postcode"] == "2450"
+    sandbox(reply(200, "outages.json"))
+    found = tc.outages("3000", None, "Melbourne")
+    assert len(found) == 2  # the `current` list only
+    first, second = found
+    # "2026-05-11 13:00:00 Australia/Melbourne" is UTC+10 in May
+    assert first.start == datetime(2026, 5, 11, 3, 0, tzinfo=UTC)
+    assert first.end == datetime(2026, 5, 15, 5, 0, tzinfo=UTC)
+    assert (first.technology, first.planned, first.cause) == ("4G", True, "Planned Maintenance")
+    assert tc.area_contains(first.area, -37.8135, 144.9708)
+    assert second.end is None  # ongoing
+    assert second.technology == "5G"
 
 
 def test_outages_need_an_area(sandbox):
@@ -258,3 +261,135 @@ def test_last_exchange_is_recorded_for_the_sandbox_script(sandbox):
     assert tc.last_exchange["status"] == 422
     assert tc.last_exchange["response"]["code"] == "LOCATION_RETRIEVAL.UNABLE_TO_LOCATE"
     assert tc.last_exchange["path"] == tc.RETRIEVE_PATH
+
+
+# --- Authentication: client credentials -----------------------------------------
+
+
+@pytest.fixture
+def oauth(monkeypatch):
+    """Sandbox mode with per-API client credentials instead of a static token."""
+    seen = {"token_calls": [], "api_calls": []}
+
+    def handler(request):
+        if request.url.path == "/v2/oauth/token":
+            form = dict(x.split("=", 1) for x in request.content.decode().split("&"))
+            seen["token_calls"].append(form)
+            token = f"token-for-{form['client_id']}"
+            return httpx.Response(200, json={"access_token": token, "expires_in": "3599"})
+        seen["api_calls"].append((request.url.path, request.headers["authorization"]))
+        return httpx.Response(200, json=fixture("retrieve_circle.json"))
+
+    monkeypatch.setattr(tc, "MODE", "sandbox")
+    monkeypatch.setattr(tc, "TOKEN", "")
+    monkeypatch.setattr(tc, "TOKEN_URL", "https://auth.test/v2/oauth/token")
+    monkeypatch.setattr(
+        tc,
+        "CREDENTIALS",
+        {
+            "LOCATION_RETRIEVAL": ("lr-id", "lr-secret", ""),
+            "LOCATION_VERIFICATION": ("lv-id", "lv-secret", "LV_SCOPE"),
+        },
+    )
+    monkeypatch.setattr(tc, "_tokens", {})
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(tc, "_http", httpx.Client(base_url="https://t.test", transport=transport))
+    return seen
+
+
+def test_client_credentials_are_exchanged_once_per_api(oauth):
+    tc.retrieve_location(PHONE, None)
+    tc.retrieve_location(PHONE, None)
+    assert len(oauth["token_calls"]) == 1  # cached until it expires
+    form = oauth["token_calls"][0]
+    assert form["grant_type"] == "client_credentials"
+    assert (form["client_id"], form["client_secret"]) == ("lr-id", "lr-secret")
+    assert oauth["api_calls"][0][1] == "Bearer token-for-lr-id"
+
+
+def test_each_api_uses_its_own_credentials_and_scope(oauth):
+    tc.retrieve_location(PHONE, None)
+    tc.verify_location(PHONE, -28.0, 153.4, 2000, None)
+    assert [f["client_id"] for f in oauth["token_calls"]] == ["lr-id", "lv-id"]
+    assert oauth["token_calls"][1]["scope"] == "LV_SCOPE"
+
+
+def test_expired_token_is_renewed(oauth, monkeypatch):
+    tc.retrieve_location(PHONE, None)
+    token, _ = tc._tokens["LOCATION_RETRIEVAL"]
+    monkeypatch.setitem(tc._tokens, "LOCATION_RETRIEVAL", (token, 0.0))  # already expired
+    tc.retrieve_location(PHONE, None)
+    assert len(oauth["token_calls"]) == 2
+
+
+def test_api_without_credentials_is_unavailable_not_a_crash(oauth):
+    assert tc.outages("2450", None, "Coffs Harbour") == tc.NetworkUnavailable("NO_CREDENTIALS")
+    assert oauth["api_calls"] == []
+
+
+def test_refused_credentials(monkeypatch, oauth):
+    def refuse(request):
+        return httpx.Response(401, json={"error": "invalid_client"})
+
+    monkeypatch.setattr(tc, "_http", httpx.Client(transport=httpx.MockTransport(refuse)))
+    result = tc.retrieve_location(PHONE, None)
+    assert result == tc.NetworkUnavailable("AUTH_FAILED")
+    assert result.is_api_error
+    assert "secret" not in str(tc.last_exchange)
+
+
+def test_static_token_wins(oauth, monkeypatch):
+    monkeypatch.setattr(tc, "TOKEN", "hand-made")
+    tc.retrieve_location(PHONE, None)
+    assert oauth["token_calls"] == []
+    assert oauth["api_calls"][0][1] == "Bearer hand-made"
+
+
+# --- Network Availability as documented on the TDev portal ----------------------
+
+
+def test_postcode_to_state():
+    assert tc.state_for_postcode("3000") == "VIC"
+    assert tc.state_for_postcode("2450") == "NSW"
+    assert tc.state_for_postcode("2600") == "ACT"
+    assert tc.state_for_postcode("4217") == "QLD"
+    assert tc.state_for_postcode("abc") is None
+
+
+def test_outage_request_matches_the_portal(sandbox):
+    calls = sandbox(reply(200, "outages.json"))
+    found = tc.outages("3000", None, "Melbourne")
+    request = calls[0]
+    assert request.url.path == "/network-availability/v1/status"
+    assert dict(request.url.params) == {"suburb": "Melbourne", "state": "VIC", "postcode": "3000"}
+    for header in ("accept", "accept-charset", "content-language", "correlation-id"):
+        assert header in request.headers
+    assert found[1].end is None  # ongoing outage: end_timestamp is null
+
+
+def test_each_request_gets_its_own_correlation_id(sandbox):
+    calls = sandbox(reply(200, "outages.json"))
+    tc.outages("3000", None, "Melbourne")
+    tc.outages("3000", None, "Melbourne")
+    assert calls[0].headers["correlation-id"] != calls[1].headers["correlation-id"]
+
+
+def test_outage_times_and_areas():
+    assert tc.parse_outage_time("2026-11-20 13:00:00 Australia/Sydney") == datetime(
+        2026, 11, 20, 2, 0, tzinfo=UTC
+    )  # daylight saving: UTC+11
+    assert tc.parse_outage_time("2026-11-20T02:00:00Z") == datetime(2026, 11, 20, 2, 0, tzinfo=UTC)
+    assert tc.parse_outage_time("2026-11-20 13:00:00 Mars/Olympus") is None
+    square = tc.parse_wkt_area(
+        "POLYGON ((153.0 -28.0, 153.1 -28.0, 153.1 -28.1, 153.0 -28.1, 153.0 -28.0))"
+    )
+    assert tc.area_contains(square, -28.05, 153.05)
+    assert not tc.area_contains(square, -28.5, 153.05)
+    assert tc.area_contains(square, -28.11, 153.05, margin_m=3000)  # just outside, within margin
+
+
+def test_outage_lookup_needs_suburb_state_and_postcode(sandbox):
+    calls = sandbox(reply(200, "outages.json"))
+    assert tc.outages("3000", None) == tc.NetworkUnavailable("NO_AREA")
+    assert tc.outages("30000", None, "Melbourne") == tc.NetworkUnavailable("NO_AREA")
+    assert calls == []

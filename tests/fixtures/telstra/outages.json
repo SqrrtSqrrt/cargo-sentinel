@@ -1,6 +1,33 @@
 {
-  "outages": [
-    { "type": "unplanned", "startTime": "2026-11-20T02:30:00Z", "endTime": "2026-11-20T04:00:00Z" },
-    { "type": "planned", "startTime": "2026-11-20T01:00:00Z" }
-  ]
+  "correlation-id": "4f6b5698-f6b2-4cfa-8df1-c281a3a72c9c",
+  "status": 200,
+  "timeStamp": 1778643729497,
+  "past": [
+    {
+      "state": "VIC", "suburb": "MELBOURNE", "postcode": "3000",
+      "start_timestamp": "2026-05-13 00:03:00 Australia/Melbourne",
+      "end_timestamp": "2026-05-13 00:04:00 Australia/Melbourne",
+      "root_cause": "Planned Maintenance", "duration": 25200,
+      "description": "Mobile services are now available.", "is_planned": true, "technology": "5G"
+    }
+  ],
+  "current": [
+    {
+      "state": "VIC", "suburb": "MELBOURNE", "postcode": "3000",
+      "start_timestamp": "2026-05-11 13:00:00 Australia/Melbourne",
+      "end_timestamp": "2026-05-15 15:00:00 Australia/Melbourne",
+      "root_cause": "Planned Maintenance", "duration": 25200,
+      "description": "Planned Maintenance.", "is_planned": true, "technology": "4G",
+      "affected_area": "MULTIPOLYGON (((144.97092 -37.81329,144.9711 -37.81329,144.9711 -37.81365,144.97092 -37.81365,144.97092 -37.81383,144.97056 -37.81383,144.97056 -37.81347,144.97037 -37.81347,144.97037 -37.81329,144.97092 -37.81329)))"
+    },
+    {
+      "state": "VIC", "suburb": "MELBOURNE", "postcode": "3000",
+      "start_timestamp": "2026-05-12 09:00:00 Australia/Melbourne",
+      "end_timestamp": null,
+      "root_cause": "Unplanned", "duration": 0,
+      "description": "Unplanned outage.", "is_planned": false, "technology": "5G"
+    }
+  ],
+  "near_future": [],
+  "far_future": []
 }
