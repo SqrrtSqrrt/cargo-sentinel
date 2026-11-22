@@ -201,6 +201,10 @@ def network_view(truck: dict, km: float, tick: int, seed: int) -> tuple[float, f
 # The by_tick values are what the engine achieves today plus a small margin.
 
 RURAL_KM = 185  # Ballina-Grafton stretch: rural cells, no town before km 269
+# Port Macquarie-Newcastle stretch, rural too. The attacks that make a tracker go
+# silent each get their own spot there: run together, five trucks falling silent
+# at the same place and minute would look like a dead zone to fleet consensus.
+QUIET_KM = 495
 
 ATTACK_TRUCKS = [
     {
@@ -340,7 +344,7 @@ ATTACK_TRUCKS = [
         "id": "ATK-WRONG-SIM",
         "phone": "+61400000114",
         "attack": "fake reports for the truck, sent with another phone placed on the fake route",
-        "start_km": RURAL_KM,
+        "start_km": QUIET_KM,
         "profile": "cells",
         "ticks": 20,
         "scenario": {"kind": "wrong_phone", "start": 5, "phone": "+61499999999"},
@@ -350,7 +354,7 @@ ATTACK_TRUCKS = [
         "id": "ATK-REPLAY",
         "phone": "+61400000115",
         "attack": "old reports replayed while the truck is stolen",
-        "start_km": RURAL_KM,
+        "start_km": QUIET_KM + 25,
         "profile": "cells",
         "ticks": 20,
         "scenario": {"kind": "replay", "start": 10},
@@ -360,7 +364,7 @@ ATTACK_TRUCKS = [
         "id": "ATK-VANISH",
         "phone": "+61400000117",
         "attack": "tracker cut off: no report and no Loss of Connectivity event",
-        "start_km": RURAL_KM,
+        "start_km": QUIET_KM + 50,
         "profile": "cells",
         "ticks": 20,
         "scenario": {"kind": "vanish", "start": 5},
@@ -370,7 +374,7 @@ ATTACK_TRUCKS = [
         "id": "ATK-DEVICE-SWAP",
         "phone": "+61400000118",
         "attack": "SIM moved to the thieves' own device during a 3 min blackout",
-        "start_km": RURAL_KM,
+        "start_km": QUIET_KM + 75,
         "profile": "cells",
         "ticks": 20,
         "scenario": {
@@ -385,7 +389,7 @@ ATTACK_TRUCKS = [
         "id": "ATK-SIM-OFF",
         "phone": "+61400000119",
         "attack": "insider deactivates the tracker's SIM in Control Center",
-        "start_km": RURAL_KM,
+        "start_km": QUIET_KM + 105,
         "profile": "cells",
         "ticks": 20,
         "scenario": {"kind": "sim_off", "start": 5},
@@ -656,10 +660,11 @@ def run(
         now = start + timedelta(minutes=tick)
         for truck in trucks:
             if ticks is None and tick >= truck.get("ticks", 60):
-                # parked where its tracker is
-                parked_km = run_state.get("sim_km", {}).get(truck["id"], truck["start_km"])
-                truck = {**truck, "scenario": None, "start_km": parked_km, "km_per_tick": 0}
-            report = build_report(truck, tick, now, run_state, seed, signing_secret)
+                report = _parked_report(truck, tick, now, run_state, signing_secret)
+            else:
+                report = build_report(truck, tick, now, run_state, seed, signing_secret)
+                if report is not None:
+                    run_state.setdefault("last_report", {})[truck["id"]] = report
             if report is None:
                 continue
             silent_key = ("announced", truck["id"])
@@ -692,6 +697,27 @@ def run(
         if interval:
             time.sleep(interval)
     return events
+
+
+def _parked_report(
+    truck: dict, tick: int, now: datetime, run_state: dict, signing_secret: str | None
+) -> dict | None:
+    """A truck whose script is over keeps sending its last report, as if parked.
+
+    Same claim and network view (no sudden jump), fresh time and sequence number.
+    A truck that ended silent stays silent.
+    """
+    last = run_state.get("last_report", {}).get(truck["id"])
+    if last is None or not last["connected"]:
+        return None
+    report = copy.deepcopy(last)
+    report.update(timestamp=now.isoformat(), seq=tick)
+    report.pop("sig", None)
+    if "location_time" in report["_mock"]:
+        report["_mock"]["location_time"] = now.isoformat()
+    if signing_secret:
+        sign(report, signing_secret)
+    return report
 
 
 def print_report(trucks: list[dict], events: dict[str, list]) -> None:

@@ -113,6 +113,11 @@ FLEET_SILENCE_RADIUS_M = 10_000
 FLEET_SILENCE_MIN_OTHERS = 2
 UNMAPPED_GAP_DEADLINE_MIN = 20
 FLEET_MEMORY = timedelta(minutes=60)
+# A truck counts as dead-zone evidence only if it looked healthy before going
+# silent: no alert level, no device problem, no report rejected this recently.
+# Otherwise several trucks attacked at the same place would manufacture a
+# "dead zone" and buy each other a grace period.
+HEALTHY_SINCE_REJECTION = timedelta(minutes=30)
 
 # --- Integrity ---------------------------------------------------------------
 # Only checked against real devices (sandbox): the simulator runs its own clock.
@@ -217,6 +222,8 @@ class TruckState:
     device_problem: list | None = None
     # the network last said the SIM is reachable (Loss of Connectivity events)
     network_reachable: bool | None = None
+    # when a report for this truck was last rejected by check_integrity
+    last_rejected: datetime | None = None
     # last network fixes, for the map when the GPS is not trusted
     network_trail: deque = field(default_factory=lambda: deque(maxlen=TRAIL_LEN))
     # Telstra API failures while handling the last report
@@ -272,6 +279,7 @@ def check_integrity(
         problems.append(_ev("CLOCK_SKEW", 0, f"timestamp is {abs(ts - now)} away from our clock"))
     if not problems:
         return None
+    state.last_rejected = ts
     return _alert(pos, "REPORT_INTEGRITY", "high", [], 0, evidence=problems)
 
 
@@ -675,9 +683,6 @@ def _evaluate_silence(
     new_silence = state.silence is None
     if new_silence:
         state.silence = Silence(start=start or ts, via_watchdog=trigger == "watchdog")
-        place = _recent_trusted(state, state.silence.start)
-        if fleet is not None and place is not None:
-            fleet.note("silence", state.silence.start, place[0], place[1], truck_id)
     silence = state.silence
     silence.last_check = ts
     silent_min = (ts - silence.start).total_seconds() / 60
@@ -702,6 +707,10 @@ def _evaluate_silence(
 
     # Someone may have deactivated the SIM or moved it to another device.
     _device_evidence(pos, ts, state, apis, force=new_silence)
+    if new_silence and fleet is not None and _healthy_before(state, silence.start):
+        place = _recent_trusted(state, silence.start)
+        if place is not None:
+            fleet.note("silence", silence.start, place[0], place[1], truck_id)
     if state.device_problem:
         shown = _merge_evidence(state.device_problem, evidence)
         return _alert(pos, "DEVICE_TAMPERING", "high", apis, repeat_count, evidence=shown)
@@ -885,6 +894,14 @@ def _outage_affects_tracker(outage, place: tuple[float, float] | None) -> bool:
     if outage.area and place is not None:
         return telstra.area_contains(outage.area, place[0], place[1], OUTAGE_AREA_MARGIN_M)
     return True
+
+
+def _healthy_before(state: TruckState, when: datetime) -> bool:
+    """Did the truck look fine before going silent? Only then is its silence
+    evidence of a dead zone for the other trucks."""
+    if state.level != "NORMAL" or state.device_problem:
+        return False
+    return state.last_rejected is None or when - state.last_rejected > HEALTHY_SINCE_REJECTION
 
 
 def _recent_trusted(state: TruckState, silence_start: datetime) -> tuple[float, float] | None:

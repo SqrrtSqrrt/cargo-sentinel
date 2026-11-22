@@ -479,3 +479,22 @@ def test_outage_must_match_the_tracker_technology_and_place():
     assert not rules._outage_affects_tracker(outage(technology="5G"), here)
     assert not rules._outage_affects_tracker(outage(technology="4G", area=elsewhere), here)
     assert rules._outage_affects_tracker(outage(), None)  # nothing to check against
+
+
+def test_only_healthy_trucks_count_as_dead_zone_evidence():
+    fleet = rules.FleetView()
+    # Two trucks that were already in trouble go silent at the same spot...
+    state_a, _ = _go_silent(fleet, "TRK-A", 0)
+    rejected = rules.TruckState(last_rejected=at_minute(1))
+    here = {"network_lat": -29.0, "network_lon": 153.0, "network_radius_m": 3000}
+    pos_b = {"truck_id": "TRK-B", "lat": -29.0, "lon": 153.0, "_mock": here}
+    rules.evaluate(at(2, **pos_b), 0, rejected, fleet)
+    silent_b = {**pos_b, "connected": False, "lat": None, "lon": None}
+    rules.evaluate(at(3, **silent_b), 0, rejected, fleet)
+    alerted = rules.TruckState(level="ALERT")
+    pos_c = {**pos_b, "truck_id": "TRK-C"}
+    rules.evaluate(at(3, **pos_c), 0, alerted, fleet)
+    rules.evaluate(at(4, **{**silent_b, "truck_id": "TRK-C"}), 0, alerted, fleet)
+    # ...so a third silence there is still treated as jamming: only TRK-A counts.
+    _, third = _go_silent(fleet, "TRK-D", 5)
+    assert third["type"] == "JAMMING_SUSPECTED"

@@ -127,8 +127,10 @@ must be reachable at 110 km/h from where it went silent, or it earns +3
 (track evidence).
 
 Fleet consensus has a price. The first two trucks to cross an unmapped dead
-zone still raise a jamming alert, and a convoy jammed at the same place
-would be excused for 20 min.
+zone still raise a jamming alert. And a convoy jammed at the same place would
+be excused for 20 min, if its trucks looked healthy until then. Trucks that
+were already in alert, had a device problem or had a report rejected in the
+last 30 min don't count as dead-zone evidence.
 
 ### Why these thresholds
 
