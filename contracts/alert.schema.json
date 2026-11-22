@@ -17,6 +17,7 @@
         "LOCATION_UNCERTAIN",
         "LOCATION_UNVERIFIABLE",
         "REPORT_INTEGRITY",
+        "DEVICE_TAMPERING",
         "KNOWN_OUTAGE",
         "COVERAGE_GAP"
       ]

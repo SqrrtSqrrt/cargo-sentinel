@@ -19,6 +19,7 @@ BASE_SCORES = {
     "GPS_SPOOFING": 90,
     "JAMMING_SUSPECTED": 80,
     "REPORT_INTEGRITY": 85,
+    "DEVICE_TAMPERING": 90,
     "LOCATION_UNVERIFIABLE": 55,
     "LOCATION_UNCERTAIN": 50,
     "COVERAGE_GAP": 15,
@@ -47,6 +48,11 @@ TEMPLATES = {
     "REPORT_INTEGRITY": (
         "A report for {truck} failed the integrity checks and was rejected. "
         "Someone may be sending fake positions for this truck."
+    ),
+    "DEVICE_TAMPERING": (
+        "{truck}'s tracker SIM is no longer where it should be: it was moved to another "
+        "device or taken out of service, so its GPS and network position no longer "
+        "follow the truck."
     ),
     "KNOWN_OUTAGE": (
         "{truck} lost signal inside a known Telstra outage, so no alert was raised. "

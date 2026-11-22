@@ -187,3 +187,74 @@ def test_outages_need_an_area(sandbox):
     calls = sandbox(reply(200, "outages.json"))
     assert tc.outages(None, None) == tc.NetworkUnavailable("NO_AREA")
     assert calls == []
+
+
+# --- Loss of Connectivity subscription and Control Center ---------------------
+
+
+def test_subscription_request(sandbox):
+    calls = sandbox(reply(201, "subscription_created.json"))
+    sub = tc.subscribe_connectivity(PHONE, "https://example.test/events/connectivity", "s3cret")
+    assert sub == "qs15-h556-rt89-1298"
+    body = json.loads(calls[0].content)
+    assert calls[0].url.path == tc.REACHABILITY_SUBSCRIPTIONS_PATH
+    assert body["types"] == [tc.EVENT_DISCONNECTED, tc.EVENT_REACHABLE_DATA]
+    assert body["config"]["subscriptionDetail"]["device"] == {"phoneNumber": PHONE}
+    assert body["sinkCredential"]["accessToken"] == "s3cret"
+
+
+def test_subscription_in_mock_mode_makes_no_call():
+    assert tc.subscribe_connectivity(PHONE, "https://x.test").startswith("mock-subscription")
+
+
+@pytest.fixture
+def control_center(monkeypatch):
+    calls = []
+
+    def install(handler):
+        def recording(request):
+            calls.append(request)
+            return handler(request)
+
+        monkeypatch.setattr(tc, "MODE", "sandbox")
+        monkeypatch.setattr(tc, "CC_USER", "fleet-api")
+        monkeypatch.setattr(tc, "CC_API_KEY", "key")
+        client = httpx.Client(
+            base_url="https://cc.test/rws/api",
+            auth=("fleet-api", "key"),
+            transport=httpx.MockTransport(recording),
+        )
+        monkeypatch.setattr(tc, "_cc_http", client)
+        return calls
+
+    return install
+
+
+def test_control_center_device_details(control_center):
+    calls = control_center(reply(200, "control_center_device.json"))
+    details = tc.device_details("8961000000000000001", None)
+    assert details == tc.DeviceDetails("356938035643809", "ACTIVATED", "61400000099")
+    assert calls[0].url.path == "/rws/api/v1/devices/8961000000000000001"
+    assert calls[0].headers["authorization"].startswith("Basic ")
+    assert calls[0].extensions["timeout"]["read"] == tc.TIMEOUT_S
+
+
+def test_control_center_needs_an_iccid_and_credentials(control_center, monkeypatch):
+    calls = control_center(reply(200, "control_center_device.json"))
+    assert tc.device_details(None, None) == tc.NetworkUnavailable("NO_ICCID")
+    monkeypatch.setattr(tc, "CC_API_KEY", "")
+    assert tc.device_details("8961", None) == tc.NetworkUnavailable("NOT_CONFIGURED")
+    assert calls == []
+
+
+def test_control_center_unknown_iccid(control_center):
+    control_center(lambda request: httpx.Response(404, json={"errorCode": "20000001"}))
+    assert tc.device_details("8961", None) == tc.NetworkUnavailable("HTTP_404")
+
+
+def test_last_exchange_is_recorded_for_the_sandbox_script(sandbox):
+    sandbox(reply(422, "error_unable_to_locate.json"))
+    tc.retrieve_location(PHONE, None)
+    assert tc.last_exchange["status"] == 422
+    assert tc.last_exchange["response"]["code"] == "LOCATION_RETRIEVAL.UNABLE_TO_LOCATE"
+    assert tc.last_exchange["path"] == tc.RETRIEVE_PATH

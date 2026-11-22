@@ -23,8 +23,9 @@ What is known and what is assumed (docs/sandbox-checklist.md has the list):
 from __future__ import annotations
 
 import math
+import time
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 
@@ -39,6 +40,19 @@ TIMEOUT_S = 10
 VERIFY_PATH = "/location-verification/v1/verify"
 RETRIEVE_PATH = "/location-retrieval/v0/retrieve"
 OUTAGES_PATH = "/network-availability/v1/outages"
+# TODO(V1, V8): Loss of Connectivity, assumed to be CAMARA Device Reachability Status.
+REACHABILITY_SUBSCRIPTIONS_PATH = "/device-reachability-status-subscriptions/v0/subscriptions"
+EVENT_PREFIX = "org.camaraproject.device-reachability-status-subscriptions.v0."
+EVENT_DISCONNECTED = EVENT_PREFIX + "reachability-disconnected"
+EVENT_REACHABLE_DATA = EVENT_PREFIX + "reachability-data"
+EVENT_REACHABLE_SMS = EVENT_PREFIX + "reachability-sms"
+
+# Cisco Control Center (Telstra Control Centre). TODO(V12): Telstra's base URL,
+# API version and credentials. Cisco documents GET /v1/devices/{iccid}.
+CC_BASE_URL = settings.control_center_base_url
+CC_USER = settings.control_center_user
+CC_API_KEY = settings.control_center_api_key
+CC_DEVICE_PATH = "/v1/devices/{iccid}"
 
 # Mock mode: network accuracy used when the simulator does not give one.
 MOCK_DEFAULT_RADIUS_M = 1500
@@ -68,6 +82,15 @@ class VerifyResult:
 
 
 @dataclass(frozen=True)
+class DeviceDetails:
+    """What Control Center knows about a SIM: the device it is in and its state."""
+
+    imei: str | None
+    status: str | None
+    msisdn: str | None = None
+
+
+@dataclass(frozen=True)
 class Outage:
     start: datetime | None = None
     end: datetime | None = None
@@ -79,7 +102,8 @@ class NetworkUnavailable:
 
     `reason` is the CAMARA error code without its API prefix (for example
     UNABLE_TO_LOCATE), or TIMEOUT, NETWORK_ERROR, BAD_RESPONSE, HTTP_<status>,
-    UNKNOWN_RESULT (verification answered UNKNOWN), NO_AREA or NO_MOCK_DATA.
+    UNKNOWN_RESULT (verification answered UNKNOWN), NO_AREA, NO_ICCID,
+    NOT_CONFIGURED or NO_MOCK_DATA.
     """
 
     reason: str
@@ -147,6 +171,10 @@ def parse_time(value: object) -> datetime | None:
 # --- HTTP ---------------------------------------------------------------------
 
 _http: httpx.Client | None = None
+_cc_http: httpx.Client | None = None
+
+# The last request and its answer, for scripts/sandbox_check.py (V1-V12).
+last_exchange: dict = {}
 
 
 def _client() -> httpx.Client:
@@ -156,17 +184,41 @@ def _client() -> httpx.Client:
     return _http
 
 
+def _cc_client() -> httpx.Client:
+    global _cc_http
+    if _cc_http is None:
+        # Control Center authenticates with HTTP Basic: user name and API key.
+        _cc_http = httpx.Client(base_url=CC_BASE_URL, auth=(CC_USER, CC_API_KEY), timeout=TIMEOUT_S)
+    return _cc_http
+
+
 def _headers() -> dict:
     return {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"}
 
 
-def _request(method: str, path: str, **kwargs) -> dict | list | NetworkUnavailable:
+def _request(
+    method: str, path: str, client: httpx.Client | None = None, **kwargs
+) -> dict | list | NetworkUnavailable:
+    if client is None:
+        client, kwargs["headers"] = _client(), _headers()
+    last_exchange.clear()
+    last_exchange.update(method=method, path=path, request=kwargs.get("json"))
+    started = time.monotonic()
     try:
-        r = _client().request(method, path, headers=_headers(), timeout=TIMEOUT_S, **kwargs)
+        r = client.request(method, path, timeout=TIMEOUT_S, **kwargs)
     except httpx.TimeoutException:
+        last_exchange["error"] = "TIMEOUT"
         return NetworkUnavailable("TIMEOUT")
-    except httpx.HTTPError:
+    except httpx.HTTPError as exc:
+        last_exchange["error"] = type(exc).__name__
         return NetworkUnavailable("NETWORK_ERROR")
+    last_exchange.update(
+        status=r.status_code, elapsed_ms=round((time.monotonic() - started) * 1000)
+    )
+    try:
+        last_exchange["response"] = r.json()
+    except ValueError:
+        last_exchange["response"] = r.text[:2000]
     if r.status_code >= 400:
         return NetworkUnavailable(_error_reason(r))
     try:
@@ -350,9 +402,69 @@ def outage_in_area(postcode: str | None, mock: dict | None) -> bool:
 
 
 # --- Loss of Connectivity -----------------------------------------------------
-# In production this API pushes an event when a device drops off the network.
-# In this prototype the simulator sends `connected: false` instead, and the
-# detection engine treats that as the Loss of Connectivity signal. When the
-# sandbox is wired in, a webhook endpoint (POST /events/connectivity) can
-# receive the real events and feed the same rule. How fast Telstra raises the
-# event is unknown (V8); 3GPP defaults alone can take close to an hour.
+# The network pushes an event to POST /events/connectivity when a device drops
+# off (or becomes reachable again). Assumed to follow CAMARA Device Reachability
+# Status Subscriptions (V8): CloudEvents of type EVENT_DISCONNECTED and
+# EVENT_REACHABLE_DATA. How fast Telstra raises the event is unknown; 3GPP
+# defaults alone can take close to an hour, hence the watchdog in rules.py.
+# The simulator can also send `connected: false` reports, handled the same way.
+
+
+def subscribe_connectivity(
+    phone: str, sink_url: str, sink_token: str | None = None, days: int = 30
+) -> str | NetworkUnavailable:
+    """Ask the network to push connectivity events for `phone` to `sink_url`.
+
+    Returns the subscription id. `sink_token` is sent back by the network as a
+    bearer token on every event, so the webhook can tell real events from fakes.
+    """
+    if MODE == "mock":
+        return f"mock-subscription-{phone}"
+    expires = (datetime.now(UTC) + timedelta(days=days)).isoformat()
+    body: dict = {
+        "protocol": "HTTP",
+        "sink": sink_url,
+        "types": [EVENT_DISCONNECTED, EVENT_REACHABLE_DATA],
+        "config": {
+            "subscriptionDetail": {"device": {"phoneNumber": phone}},
+            "subscriptionExpireTime": expires,
+        },
+    }
+    if sink_token:
+        # TODO(V8): sinkCredential shape taken from CAMARA commonalities, unverified here.
+        body["sinkCredential"] = {
+            "credentialType": "ACCESSTOKEN",
+            "accessToken": sink_token,
+            "accessTokenType": "bearer",
+            "accessTokenExpiresUtc": expires,
+        }
+    data = _request("POST", REACHABILITY_SUBSCRIPTIONS_PATH, json=body)
+    if isinstance(data, NetworkUnavailable):
+        return data
+    sub_id = data.get("id") if isinstance(data, dict) else None
+    return str(sub_id) if sub_id else NetworkUnavailable("BAD_RESPONSE")
+
+
+# --- Cisco Control Center -------------------------------------------------------
+
+
+def device_details(iccid: str | None, mock: dict | None) -> DeviceDetails | NetworkUnavailable:
+    """The IMEI of the device the SIM is in, and the SIM's status, from Control Center.
+
+    A changed IMEI means the SIM was moved to another device: GPS and network
+    would both follow the SIM, so this is the only way to see it.
+    """
+    if MODE == "mock":
+        if not mock or ("imei" not in mock and "sim_status" not in mock):
+            return NetworkUnavailable("NO_MOCK_DATA")
+        return DeviceDetails(mock.get("imei"), mock.get("sim_status", "ACTIVATED"))
+    if not iccid:
+        return NetworkUnavailable("NO_ICCID")
+    if not (CC_USER and CC_API_KEY):
+        return NetworkUnavailable("NOT_CONFIGURED")
+    data = _request("GET", CC_DEVICE_PATH.format(iccid=iccid), client=_cc_client())
+    if isinstance(data, NetworkUnavailable):
+        return data
+    if not isinstance(data, dict):
+        return NetworkUnavailable("BAD_RESPONSE")
+    return DeviceDetails(data.get("imei") or None, data.get("status"), data.get("msisdn"))

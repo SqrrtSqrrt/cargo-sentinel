@@ -48,6 +48,21 @@ class Settings:
         default_factory=lambda: os.getenv("TELSTRA_BASE_URL", "https://tapi.telstra.com")
     )
     telstra_token: str = field(default_factory=lambda: os.getenv("TELSTRA_TOKEN", ""))
+    # Bearer token Telstra must send to POST /events/connectivity (Loss of
+    # Connectivity webhook). Required outside mock mode.
+    loc_webhook_token: str = field(default_factory=lambda: os.getenv("LOC_WEBHOOK_TOKEN", ""))
+
+    # Cisco Control Center (SIM and device details). Optional: without
+    # credentials the IMEI and SIM status checks are skipped in sandbox mode.
+    control_center_base_url: str = field(
+        default_factory=lambda: os.getenv(
+            "CONTROL_CENTER_BASE_URL", "https://rws-jpotest.jasper.com/rws/api"
+        )
+    )
+    control_center_user: str = field(default_factory=lambda: os.getenv("CONTROL_CENTER_USER", ""))
+    control_center_api_key: str = field(
+        default_factory=lambda: os.getenv("CONTROL_CENTER_API_KEY", "")
+    )
 
     # Master secret the per-truck report signing keys are derived from. Empty
     # means reports are not signed (development). See app/fleet.py.

@@ -1,0 +1,12 @@
+{
+  "id": "83a0d986-0866-4f38-b8c0-fc65bfcda452",
+  "source": "https://notifications.example.test",
+  "specversion": "1.0",
+  "type": "org.camaraproject.device-reachability-status-subscriptions.v0.reachability-disconnected",
+  "time": "2026-11-20T03:05:00Z",
+  "datacontenttype": "application/json",
+  "data": {
+    "device": { "phoneNumber": "+61400000099" },
+    "subscriptionId": "qs15-h556-rt89-1298"
+  }
+}

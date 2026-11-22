@@ -167,3 +167,76 @@ def test_trucks_carry_their_network_trail(client):
         client.post("/positions", json=report)
     trail = client.get("/trucks").json()[0]["network_trail"]
     assert trail[0] == [-28.0, 153.4]
+
+
+def _event(kind="reachability-disconnected", phone="+61400000099", when="2026-11-20T03:05:00Z"):
+    import json
+    from pathlib import Path
+
+    event = json.loads(
+        (Path(__file__).parent / "fixtures" / "telstra" / "event_disconnected.json").read_text()
+    )
+    event["type"] = event["type"].rsplit(".", 1)[0] + "." + kind
+    event["data"]["device"]["phoneNumber"] = phone
+    event["time"] = when
+    event["id"] = f"{kind}-{phone}-{when}"
+    return event
+
+
+def test_loss_of_connectivity_webhook(client):
+    client.post("/positions", json=make_position(timestamp="2026-11-20T03:00:00+00:00"))
+    body = client.post("/events/connectivity", json=_event()).json()
+    assert body["status"] == "JAMMING_SUSPECTED"
+    assert body["new"] is True
+    assert client.post("/events/connectivity", json=_event()).json()["status"] == "duplicate"
+    stats = client.get("/stats").json()
+    assert stats["signal_losses"] == 1
+    assert stats["alerts_raised"] == 1
+
+
+def test_webhook_ignores_unknown_devices_and_other_events(client):
+    assert client.post("/events/connectivity", json=_event()).json()["status"] == "ignored"
+    client.post("/positions", json=make_position(timestamp="2026-11-20T03:00:00+00:00"))
+    assert client.post("/events/connectivity", json=_event("reachability-data")).json() == {
+        "status": "noted"
+    }
+    other = _event("roaming-on")
+    assert client.post("/events/connectivity", json=other).json()["status"] == "ignored"
+
+
+def test_webhook_checks_the_bearer_token(client, monkeypatch):
+    from dataclasses import replace
+
+    from app import main
+
+    monkeypatch.setattr(main, "settings", replace(main.settings, loc_webhook_token="s3cret"))
+    client.post("/positions", json=make_position(timestamp="2026-11-20T03:00:00+00:00"))
+    assert client.post("/events/connectivity", json=_event()).status_code == 401
+    wrong = {"Authorization": "Bearer nope"}
+    assert client.post("/events/connectivity", json=_event(), headers=wrong).status_code == 401
+    right = {"Authorization": "Bearer s3cret"}
+    assert client.post("/events/connectivity", json=_event(), headers=right).status_code == 200
+
+
+def test_webhook_refuses_events_without_a_token_outside_mock_mode(client, monkeypatch):
+    from app import telstra_client
+
+    monkeypatch.setattr(telstra_client, "MODE", "sandbox")
+    assert client.post("/events/connectivity", json=_event()).status_code == 503
+
+
+def test_demo_is_the_same_with_loss_of_connectivity_events(client):
+    from simulate import run
+
+    events = run(client, TRUCKS, datetime(2026, 11, 20, tzinfo=UTC), loc_events=True)
+    by_truck = {tid: {a["type"] for _, a, _ in evs} for tid, evs in events.items()}
+    assert by_truck["TRK-001"] == set()
+    assert "GPS_SPOOFING" in by_truck["TRK-002"]
+    assert by_truck["TRK-003"] == {"JAMMING_SUSPECTED"}
+    assert by_truck["TRK-004"] == {"KNOWN_OUTAGE"}
+    stats = client.get("/stats").json()
+    assert (stats["alerts_raised"], stats["false_alarms_avoided"], stats["signal_losses"]) == (
+        3,
+        1,
+        2,
+    )

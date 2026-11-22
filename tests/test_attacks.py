@@ -11,9 +11,11 @@ from simulate import ATTACK_TRUCKS, HONEST_FLEET, outcome, run
 START = datetime(2026, 11, 20, tzinfo=UTC)
 
 
+@pytest.mark.parametrize("loc_events", [False, True], ids=["reports", "loc-events"])
 @pytest.mark.parametrize("truck", ATTACK_TRUCKS, ids=lambda t: t["id"])
-def test_attack_scenario(client, truck):
-    events = run(client, [truck], START)[truck["id"]]
+def test_attack_scenario(client, truck, loc_events):
+    # Silences are either `connected: false` reports or Loss of Connectivity events.
+    events = run(client, [truck], START, loc_events=loc_events)[truck["id"]]
     ok, why = outcome(truck, [(tick, alert) for tick, alert, _ in events])
     assert ok, why
 

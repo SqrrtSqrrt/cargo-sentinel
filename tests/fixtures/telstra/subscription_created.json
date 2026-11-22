@@ -1,0 +1,11 @@
+{
+  "id": "qs15-h556-rt89-1298",
+  "protocol": "HTTP",
+  "sink": "https://example.test/events/connectivity",
+  "types": [
+    "org.camaraproject.device-reachability-status-subscriptions.v0.reachability-disconnected",
+    "org.camaraproject.device-reachability-status-subscriptions.v0.reachability-data"
+  ],
+  "startsAt": "2026-11-21T10:00:00Z",
+  "expiresAt": "2026-12-21T10:00:00Z"
+}

@@ -53,10 +53,12 @@ Where this stops working is written down in [docs/threat-model.md](docs/threat-m
 
 | API | What we use it for |
 |---|---|
-| **Loss of Connectivity** | Trigger: the tracker has gone dark. |
+| **Loss of Connectivity** | Trigger: the tracker has gone dark. The network calls `POST /events/connectivity` (subscription in `telstra_client.subscribe_connectivity`). |
 | **Location Verification** (beta) | Does the network agree with the GPS position the tracker reports? |
 | **Location Retrieval** (beta) | Where does the network actually place the device? Shown on the map next to the claimed position. |
 | **Network Availability** | Is there a planned or unplanned outage in this postcode? Separates real incidents from coverage problems. |
+
+Optional, alongside them: **Cisco Control Center** (Telstra Control Centre) tells us which device the SIM is in (IMEI) and whether the SIM is active. A changed IMEI means the SIM was moved to another device, which neither the GPS nor the network position can reveal.
 
 ## Demo scenarios
 
@@ -87,7 +89,7 @@ python simulator/simulate.py --set attacks --interval 0 --report
 python simulator/simulate.py --set honest --interval 0 --report
 ```
 
-After each tick the simulator posts its clock to `POST /clock` (mock mode only), so the watchdog runs on simulated time. With `REPORT_SIGNING_SECRET` set on the backend, start the simulator with `--signing-secret` and the same value.
+After each tick the simulator posts its clock to `POST /clock` (mock mode only), so the watchdog runs on simulated time. With `REPORT_SIGNING_SECRET` set on the backend, start the simulator with `--signing-secret` and the same value. Add `--loc-events` to send silences as Loss of Connectivity events instead of `connected: false` reports (with `--loc-token` if `LOC_WEBHOOK_TOKEN` is set).
 
 ## Quick start
 
@@ -126,7 +128,7 @@ TELSTRA_TOKEN=...   # generate a fresh one in the sandbox before each session
 | `sandbox` | real TDev sandbox | checking the integration |
 | `demo` | either | the video and the finale |
 
-All Telstra calls live in `backend/app/telstra_client.py`. The request bodies follow the CAMARA specs the APIs are based on. The exact paths are marked `TODO` and need to be checked against the curl commands the sandbox generates. [docs/sandbox-checklist.md](docs/sandbox-checklist.md) lists everything to check on the first day of sandbox access. Outside mock mode the API drops any `_mock` block, so a client can't tell it what the network sees.
+All Telstra calls live in `backend/app/telstra_client.py`. The request bodies follow the CAMARA specs the APIs are based on. The exact paths are marked `TODO` and need to be checked against the curl commands the sandbox generates. [docs/sandbox-checklist.md](docs/sandbox-checklist.md) lists everything to check on the first day of sandbox access, and `python scripts/sandbox_check.py --phone +614...` runs most of it in one go. Outside mock mode the API drops any `_mock` block, so a client can't tell it what the network sees.
 
 ## AI agent
 
@@ -153,7 +155,10 @@ cargo-sentinel/
 │   └── index.html             Leaflet map and alert feed, no build step
 ├── contracts/
 │   ├── position.schema.json   what the simulator sends
+│   ├── connectivity-event.schema.json  Loss of Connectivity events
 │   └── alert.schema.json      what the dashboard reads
+├── scripts/
+│   └── sandbox_check.py       answers the sandbox checklist in one run
 ├── tests/                     rules, Telstra client, attacks, full demo run, contracts
 ├── docs/
 │   ├── threat-model.md        attacks, measured delays, limits
@@ -220,7 +225,8 @@ make help     # every available command
 - [ ] Get sandbox access and confirm the real endpoints for the four APIs
 - [ ] Switch `telstra_client.py` to sandbox mode and record real responses
 - [x] Watchdog for trackers that go quiet without any event
-- [ ] Webhook endpoint for real Loss of Connectivity events
+- [x] Webhook endpoint for Loss of Connectivity events (tested with simulated events only)
+- [x] SIM-to-device check through Cisco Control Center (mock only)
 - [ ] Polish the dashboard: truck icons, trail lines, alert sound for high severity
 - [x] More realistic scenarios: rural coverage gaps, outages, attack scenarios ([threat model](docs/threat-model.md))
 - [x] Measure false alarms over a longer simulated run (20 honest trucks × 10 h: 0 high alerts)

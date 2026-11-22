@@ -31,6 +31,7 @@ Usage:
     python simulate.py --set attacks --interval 0 --report
     python simulate.py --backend http://localhost:8000
     python simulate.py --signing-secret "$REPORT_SIGNING_SECRET"   # signed reports
+    python simulate.py --loc-events     # silences as Loss of Connectivity events
 
 After each tick the simulator posts its clock to POST /clock, so the backend's
 watchdog can notice trackers that stopped reporting altogether.
@@ -66,6 +67,11 @@ ROUTE = [
 
 KM_PER_TICK = 1.5  # ~90 km/h, one tick = one minute
 DEFAULT_SEED = 7
+
+# Loss of Connectivity event type (CAMARA Device Reachability Status, assumed: V8)
+EVENT_DISCONNECTED = (
+    "org.camaraproject.device-reachability-status-subscriptions.v0.reachability-disconnected"
+)
 
 TRUCKS = [
     {"id": "TRK-001", "phone": "+61400000001", "start_km": 0, "scenario": None},
@@ -349,6 +355,31 @@ ATTACK_TRUCKS = [
         "expect": {"type": "JAMMING_SUSPECTED", "by_tick": 9},
     },
     {
+        "id": "ATK-DEVICE-SWAP",
+        "phone": "+61400000118",
+        "attack": "SIM moved to the thieves' own device during a 3 min blackout",
+        "start_km": RURAL_KM,
+        "profile": "cells",
+        "ticks": 20,
+        "scenario": {
+            "kind": "device_swap",
+            "start": 5,
+            "silent_ticks": 3,
+            "new_imei": "356938035643809",
+        },
+        "expect": {"type": "DEVICE_TAMPERING", "by_tick": 8},
+    },
+    {
+        "id": "ATK-SIM-OFF",
+        "phone": "+61400000119",
+        "attack": "insider deactivates the tracker's SIM in Control Center",
+        "start_km": RURAL_KM,
+        "profile": "cells",
+        "ticks": 20,
+        "scenario": {"kind": "sim_off", "start": 5},
+        "expect": {"type": "DEVICE_TAMPERING", "by_tick": 5},
+    },
+    {
         "id": "ATK-DECOY",
         "phone": "+61400000116",
         "attack": "tracker moved to another vehicle that keeps driving the route",
@@ -423,7 +454,7 @@ def build_report(
             claim_km = stop_km + min(sc.get("cap_km") or math.inf, v * since)
         elif kind in ("stale_network", "no_location", "replay"):
             cargo_km = sim_km = stop_km
-        elif kind in ("wrong_phone", "decoy"):
+        elif kind in ("wrong_phone", "decoy", "device_swap"):
             cargo_km = stop_km  # the SIM keeps moving with the fake route or the decoy
         elif kind == "outage_jam":
             cargo_km = sim_km = claim_km = stop_km
@@ -458,6 +489,7 @@ def build_report(
     if net_radius is not None:
         mock["network_radius_m"] = round(net_radius)
         mock["location_time"] = now.isoformat()
+        mock["imei"] = truck.get("imei") or f"35{zlib.crc32(truck['id'].encode()):013d}"
 
     if kind == "spoof" and since >= 0:
         # GPS stays stuck where the truck was when the attack began
@@ -474,6 +506,14 @@ def build_report(
         mock.update(frozen)
     elif kind == "no_location" and since >= 0:
         mock["unable_to_locate"] = True
+    elif kind == "device_swap" and since >= 0:
+        if since < sc["silent_ticks"]:
+            report.update(connected=False, lat=None, lon=None)  # SIM being moved
+        else:
+            mock["imei"] = sc["new_imei"]
+    elif kind == "sim_off" and since >= 0:
+        report.update(connected=False, lat=None, lon=None)
+        mock["sim_status"] = "DEACTIVATED"
     elif kind == "wrong_phone" and since >= 0:
         report["device_phone"] = sc["phone"]
     elif kind == "outage_jam" and since >= 0:
@@ -522,6 +562,20 @@ def sign(report: dict, secret: str) -> dict:
     return report
 
 
+def connectivity_event(report: dict) -> dict:
+    """The Loss of Connectivity event the network would send when `report`'s tracker drops off."""
+    return {
+        "id": f"{report['truck_id']}-{report['timestamp']}",
+        "source": "cargo-sentinel-simulator",
+        "specversion": "1.0",
+        "type": EVENT_DISCONNECTED,
+        "time": report["timestamp"],
+        "datacontenttype": "application/json",
+        "data": {"device": {"phoneNumber": report["device_phone"]}},
+        "_mock": report["_mock"],
+    }
+
+
 def claim_gap_km(report: dict, run_state: dict) -> float | None:
     """Distance between what the report claims and where the cargo really is."""
     truth = run_state.get("truth", {}).get(report["truck_id"])
@@ -561,13 +615,18 @@ def run(
     verbose: bool = False,
     signing_secret: str | None = None,
     clock: bool = True,
+    loc_events: bool = False,
+    loc_token: str | None = None,
 ) -> dict[str, list[tuple[int, dict, float | None]]]:
     """Drive `trucks` against a backend. Returns, per truck, (tick, alert, gap_km)
     for every new alert, gap_km being how far the claim was from the cargo.
 
     Trucks that finish before the others stay parked and keep reporting, so the
     watchdog doesn't take the end of their script for a tracker gone silent.
+    With `loc_events`, a tracker that drops off sends nothing: the network sends
+    one Loss of Connectivity event instead, and the watchdog follows the silence.
     """
+    event_headers = {"Authorization": f"Bearer {loc_token}"} if loc_token else {}
     run_state: dict = {}
     events: dict[str, list] = {t["id"]: [] for t in trucks}
 
@@ -590,6 +649,20 @@ def run(
             report = build_report(truck, tick, now, run_state, seed, signing_secret)
             if report is None:
                 continue
+            silent_key = ("announced", truck["id"])
+            if loc_events and not report["connected"]:
+                if run_state.get(silent_key):
+                    continue  # one event per silence, then nothing
+                run_state[silent_key] = True
+                res = client.post(
+                    "/events/connectivity", json=connectivity_event(report), headers=event_headers
+                )
+                res.raise_for_status()
+                body = res.json()
+                if body.get("new"):
+                    note(tick, body["alert"], None)
+                continue
+            run_state.pop(silent_key, None)
             res = client.post("/positions", json=report)
             res.raise_for_status()
             body = res.json()
@@ -636,6 +709,10 @@ def main() -> None:
     parser.add_argument(
         "--signing-secret", default=None, help="sign reports (same value as REPORT_SIGNING_SECRET)"
     )
+    parser.add_argument(
+        "--loc-events", action="store_true", help="silences as Loss of Connectivity events"
+    )
+    parser.add_argument("--loc-token", default=None, help="same value as LOC_WEBHOOK_TOKEN")
     args = parser.parse_args()
 
     trucks = (
@@ -652,6 +729,8 @@ def main() -> None:
         args.seed,
         verbose=True,
         signing_secret=args.signing_secret,
+        loc_events=args.loc_events,
+        loc_token=args.loc_token,
     )
     print("\nStats:", client.get("/stats").json())
     if args.report:

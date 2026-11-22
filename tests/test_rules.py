@@ -394,3 +394,73 @@ def test_bad_signature_is_an_integrity_failure():
     alert = rules.check_integrity(at(0), rules.TruckState(), None, signature_ok=False)
     assert alert["evidence"][0]["kind"] == "BAD_SIGNATURE"
     assert rules.check_integrity(at(0), rules.TruckState(), None, signature_ok=None) is None
+
+
+# --- Loss of Connectivity events and device checks ----------------------------------
+
+IMEI = "356938035643809"
+
+
+def with_device(km_south=0.0, imei=IMEI, **extra):
+    return net(km_south, imei=imei, **extra)
+
+
+def test_loss_of_connectivity_event_starts_a_silence():
+    state = rules.TruckState()
+    rules.evaluate(at(0, _mock=net()), 0, state)
+    alert = rules.evaluate_disconnect("TRK-TEST", "+61400000099", at_minute(1), 0, state)
+    assert alert["type"] == "JAMMING_SUSPECTED"
+    assert alert["evidence"][0]["kind"] == "LOSS_OF_CONNECTIVITY"
+    assert "Loss of Connectivity" in alert["apis_used"]
+    assert state.last_ts == T0  # a report sent just before the event is still accepted
+
+
+def test_watchdog_notes_a_reachable_sim_that_sends_nothing():
+    state = rules.TruckState()
+    rules.evaluate(at(0, _mock=net()), 0, state)
+    rules.note_reachable(state)
+    alert = rules.evaluate_missing("TRK-TEST", "+61400000099", at_minute(4), 0, state)
+    assert "reachable" in alert["evidence"][0]["summary"]
+
+
+def test_sim_moved_to_another_device_is_caught_on_reconnection():
+    state = rules.TruckState()
+    rules.evaluate(at(0, _mock=with_device()), 0, state)
+    rules.evaluate(at(1, connected=False, lat=None, lon=None, _mock=with_device()), 0, state)
+    alert = rules.evaluate(at(4, _mock=with_device(imei="351111111111111")), 0, state)
+    assert alert["type"] == "DEVICE_TAMPERING"
+    assert alert["evidence"][0]["kind"] == "IMEI_CHANGED"
+    assert "Control Center" in alert["apis_used"]
+
+
+def test_deactivated_sim_is_caught_when_the_silence_starts():
+    state = rules.TruckState()
+    rules.evaluate(at(0, _mock=with_device()), 0, state)
+    off = with_device(sim_status="DEACTIVATED")
+    alert = rules.evaluate(at(1, connected=False, lat=None, lon=None, _mock=off), 0, state)
+    assert alert["type"] == "DEVICE_TAMPERING"
+    assert alert["evidence"][0]["kind"] == "SIM_NOT_ACTIVE"
+
+
+def test_device_is_checked_every_30_minutes_while_all_is_well():
+    state = rules.TruckState()
+    rules.evaluate(at(0, _mock=with_device()), 0, state)
+    swapped = with_device(imei="351111111111111")
+    assert rules.evaluate(at(10, _mock=swapped), 0, state) is None  # not due yet
+    assert rules.evaluate(at(30, _mock=swapped), 0, state)["type"] == "DEVICE_TAMPERING"
+
+
+def test_acknowledged_device_change_binds_the_new_device():
+    state = rules.TruckState()
+    rules.evaluate(at(0, _mock=with_device()), 0, state)
+    new = with_device(imei="351111111111111")
+    assert rules.evaluate(at(30, _mock=new), 0, state)["type"] == "DEVICE_TAMPERING"
+    rules.acknowledge(state)  # the operator confirms the tracker was replaced
+    assert rules.evaluate(at(60, _mock=new), 0, state) is None
+    assert state.expected_imei == "351111111111111"
+
+
+def test_no_control_center_data_means_no_device_check():
+    state = rules.TruckState()
+    assert rules.evaluate(at(0, _mock=net()), 0, state) is None
+    assert state.last_device_check is None

@@ -1,9 +1,18 @@
 # Sandbox checklist
 
 Things the detection logic assumes about the Telstra APIs that nobody has
-checked yet. Do them on day one of sandbox access, in order. Save each raw
-response, with the phone number and coordinates changed, in
-`tests/fixtures/telstra/`, keeping the existing file names where they apply.
+checked yet. Do them on day one of sandbox access, in order.
+
+`scripts/sandbox_check.py` runs V1-V4, V6-V8 and V12 in one go, prints what it
+found, writes `sandbox-report.json` and saves every raw answer, anonymised,
+in `tests/fixtures/telstra/recorded/`:
+
+```bash
+python scripts/sandbox_check.py --phone +614XXXXXXXX --offline-phone +614YYYYYYYY \
+    --postcode 2450 --sink-url https://<public-tunnel>/events/connectivity --iccid 8961...
+```
+
+V5, V9, V10 and V11 need the docs or the Telstra mentors.
 
 | # | Question | How to check | If the answer differs |
 |---|---|---|---|
@@ -14,7 +23,8 @@ response, with the phone number and coordinates changed, in
 | V5 | How often is the device inside the returned radius (68%? 95%?) | Ask the Telstra mentors, or compare with a phone's GPS | If ~68%: raise `MISMATCH_BANDS` to about (1.0, 2.5, 4.0) |
 | V6 | Latency, quotas and price per call | Time 50 calls, read the sandbox terms | Decides whether every report can be checked. Otherwise check every N reports, and more often in WATCH |
 | V7 | Network Availability: parameters and fields (area, technology, start, end). Are LTE-M and NB-IoT included? | Query a postcode with a known outage | Fix `_START_KEYS`, `_END_KEYS` and `outages()` in `telstra_client.py`, and replace `outages.json` |
-| V8 | Loss of Connectivity: event format and **measured latency**. Can it tell a clean detach from a radio loss? | Put a SIM in airplane mode, then in a Faraday bag, and time the event | Add the webhook `POST /events/connectivity`. The latency goes straight into the jamming row of the threat model |
+| V8 | Loss of Connectivity: subscription path, event format and **measured latency**. Can it tell a clean detach from a radio loss? | Subscribe with `--sink-url` (the API must be reachable from the internet, e.g. through a tunnel), then put the SIM in airplane mode, then in a Faraday bag, and time the events | Fix `REACHABILITY_SUBSCRIPTIONS_PATH` and the `EVENT_*` types in `telstra_client.py`, and `ConnectivityEvent` in `main.py`. The latency goes into the jamming row of the threat model |
 | V9 | Token type and consent rules for fleet SIMs | Sandbox docs | Settings in `config.py` |
 | V10 | Are sandbox positions real or simulated? | Retrieve a SIM whose position you know | If simulated: V4 and V5 must come from the mentors, not the sandbox |
-| V11 | Are Device Reachability, Device Swap or Region Device Count available too? | API catalogue | Device Swap would cover the "SIM moved to another modem" attack |
+| V11 | Are Device Reachability, Device Swap or Region Device Count available too? | API catalogue | Device Swap would cover the "SIM moved to another modem" attack without Control Center |
+| V12 | Cisco Control Center: can the team use it? Base URL, API version, credentials, the trucks' ICCIDs, the SIM status values | Ask Telstra, then run the script with `--iccid` | Set `CONTROL_CENTER_*` in `.env`, fill `fleet.ICCIDS`, adjust `CC_DEVICE_PATH` and `ACTIVE_SIM_STATUSES` |
