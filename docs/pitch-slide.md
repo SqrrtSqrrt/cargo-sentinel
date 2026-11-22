@@ -20,7 +20,8 @@ say "in simulation".
 | Tracker moved to another vehicle | ❌ | Needs a tamper sensor or a second tracker |
 
 **Bottom line:** 0 high alerts across 200 hours of honest driving on a
-noisy network.
+noisy network. Every alert says what to do, and one nobody acknowledges
+within 5 minutes is escalated.
 
 ## Speaker notes (about 40 s)
 

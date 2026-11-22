@@ -31,7 +31,7 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from . import agent, coverage
+from . import agent, coverage, dispatch
 from . import telstra_client as telstra
 from .telstra_client import NetworkPosition, NetworkUnavailable, VerifyResult, haversine_m
 
@@ -979,4 +979,5 @@ def _alert(
         ),
         "apis_used": apis,
         "evidence": evidence,
+        "actions": dispatch.actions_for(alert_type),
     }
