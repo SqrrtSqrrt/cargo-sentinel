@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import math
 import time
+import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -41,7 +42,9 @@ TIMEOUT_S = 10
 # TODO(V1): confirm paths and versions against the sandbox curl commands.
 VERIFY_PATH = "/location-verification/v1/verify"
 RETRIEVE_PATH = "/location-retrieval/v0/retrieve"
-OUTAGES_PATH = "/network-availability/v1/outages"
+# From the TDev portal (22 Nov): GET /network-availability/v1/status?suburb=&state=&postcode=
+OUTAGES_PATH = "/network-availability/v1/status"
+NETWORK_AVAILABILITY_HEALTH_PATH = "/network-availability/v1/health-check"
 # TODO(V1, V8): Loss of Connectivity, assumed to be CAMARA Device Reachability Status.
 REACHABILITY_SUBSCRIPTIONS_PATH = "/device-reachability-status-subscriptions/v0/subscriptions"
 EVENT_PREFIX = "org.camaraproject.device-reachability-status-subscriptions.v0."
@@ -248,7 +251,15 @@ def _request(
             last_exchange.update(method=method, path=path, error=token.reason)
             return token
         client = _client()
-        kwargs["headers"] = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+        # Headers the TDev portal lists; a new Correlation-Id per request eases tracing.
+        kwargs["headers"] = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json",
+            "Accept-Charset": "utf-8",
+            "Content-Language": "en-au",
+            "Content-Type": "application/json",
+            "Correlation-Id": str(uuid.uuid4()),
+        }
     last_exchange.clear()
     last_exchange.update(method=method, path=path, request=kwargs.get("json"))
     started = time.monotonic()
@@ -407,9 +418,46 @@ def parse_area(data: object) -> NetworkPosition | NetworkUnavailable:
 
 # --- Network Availability -----------------------------------------------------
 
-# TODO(V7): the response format is not documented publicly. These are guesses.
-_START_KEYS = ("startTime", "start", "startDate", "start_time")
-_END_KEYS = ("endTime", "end", "endDate", "estimatedEndTime", "estimatedRestorationTime")
+# The portal says `end_timestamp` is null while an outage is ongoing. The rest of
+# the response shape is not documented yet (V7), hence the tolerant parsing.
+_START_KEYS = ("start_timestamp", "startTime", "start", "startDate", "start_time")
+_END_KEYS = (
+    "end_timestamp",
+    "endTime",
+    "end",
+    "endDate",
+    "estimatedEndTime",
+    "estimatedRestorationTime",
+)
+_LIST_KEYS = ("outages", "data", "items", "results", "status")
+
+# Australian postcode ranges -> state, as the API takes `state` (QLD, NSW, ...).
+_POSTCODE_STATES = (
+    (200, 299, "ACT"),
+    (800, 999, "OT"),  # Northern Territory: the API's enum has no NT (to check, V7)
+    (1000, 2599, "NSW"),
+    (2600, 2618, "ACT"),
+    (2619, 2899, "NSW"),
+    (2900, 2920, "ACT"),
+    (2921, 2999, "NSW"),
+    (3000, 3999, "VIC"),
+    (4000, 4999, "QLD"),
+    (5000, 5999, "SA"),
+    (6000, 6999, "WA"),
+    (7000, 7999, "TAS"),
+    (8000, 8999, "VIC"),
+    (9000, 9999, "QLD"),
+)
+
+
+def state_for_postcode(postcode: str | None) -> str | None:
+    if not postcode or not postcode.isdigit():
+        return None
+    number = int(postcode)
+    for low, high, state in _POSTCODE_STATES:
+        if low <= number <= high:
+            return state
+    return None
 
 
 def outages(postcode: str | None, mock: dict | None) -> list[Outage] | NetworkUnavailable:
@@ -423,10 +471,16 @@ def outages(postcode: str | None, mock: dict | None) -> list[Outage] | NetworkUn
 
     if not postcode:
         return NetworkUnavailable("NO_AREA")
-    data = _request("GET", OUTAGES_PATH, api="NETWORK_AVAILABILITY", params={"postcode": postcode})
+    params = {"postcode": postcode}
+    state = state_for_postcode(postcode)
+    if state:
+        params["state"] = state
+    data = _request("GET", OUTAGES_PATH, api="NETWORK_AVAILABILITY", params=params)
     if isinstance(data, NetworkUnavailable):
         return data
-    items = data.get("outages", []) if isinstance(data, dict) else data
+    items = data
+    if isinstance(data, dict):
+        items = next((data[k] for k in _LIST_KEYS if isinstance(data.get(k), list)), [])
     if not isinstance(items, list):
         return NetworkUnavailable("BAD_RESPONSE")
     return [
@@ -434,6 +488,11 @@ def outages(postcode: str | None, mock: dict | None) -> list[Outage] | NetworkUn
         for item in items
         if isinstance(item, dict)
     ]
+
+
+def network_availability_health() -> dict | list | NetworkUnavailable:
+    """GET /network-availability/v1/health-check (the portal says no auth; it asks for one)."""
+    return _request("GET", NETWORK_AVAILABILITY_HEALTH_PATH, api="NETWORK_AVAILABILITY")
 
 
 def _first_time(item: dict, keys: tuple[str, ...]) -> datetime | None:

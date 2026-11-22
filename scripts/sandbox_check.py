@@ -79,6 +79,11 @@ def check(args, rec: Recorder) -> dict:
         else:
             auth[api] = "static TELSTRA_TOKEN" if tc.TOKEN else "token obtained"
     found["V9_auth"] = auth
+
+    # V1: the gateway answers (Network Availability health check)
+    health = tc.network_availability_health()
+    rec.record("network_availability_health", health)
+    found["V1_network_availability_health"] = tc.last_exchange.get("status") or repr(health)
     lat, lon = args.lat, args.lon
 
     # V1 + V4: paths work, what Retrieval returns, over several calls

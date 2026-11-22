@@ -341,3 +341,32 @@ def test_static_token_wins(oauth, monkeypatch):
     tc.retrieve_location(PHONE, None)
     assert oauth["token_calls"] == []
     assert oauth["api_calls"][0][1] == "Bearer hand-made"
+
+
+# --- Network Availability as documented on the TDev portal ----------------------
+
+
+def test_postcode_to_state():
+    assert tc.state_for_postcode("3000") == "VIC"
+    assert tc.state_for_postcode("2450") == "NSW"
+    assert tc.state_for_postcode("2600") == "ACT"
+    assert tc.state_for_postcode("4217") == "QLD"
+    assert tc.state_for_postcode("abc") is None
+
+
+def test_outage_request_matches_the_portal(sandbox):
+    calls = sandbox(reply(200, "outages.json"))
+    found = tc.outages("3000", None)
+    request = calls[0]
+    assert request.url.path == "/network-availability/v1/status"
+    assert dict(request.url.params) == {"postcode": "3000", "state": "VIC"}
+    for header in ("accept", "accept-charset", "content-language", "correlation-id"):
+        assert header in request.headers
+    assert found[1].end is None  # ongoing outage: end_timestamp is null
+
+
+def test_each_request_gets_its_own_correlation_id(sandbox):
+    calls = sandbox(reply(200, "outages.json"))
+    tc.outages("3000", None)
+    tc.outages("3000", None)
+    assert calls[0].headers["correlation-id"] != calls[1].headers["correlation-id"]

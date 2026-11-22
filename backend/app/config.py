@@ -70,7 +70,10 @@ class Settings:
         )
     )
     telstra_base_url: str = field(
-        default_factory=lambda: os.getenv("TELSTRA_BASE_URL", "https://tapi.telstra.com")
+        default_factory=lambda: os.getenv(
+            "TELSTRA_BASE_URL",
+            "https://prod.okapi.ogw.evolve.okapi.telstra.com/mobility/products-api",
+        )
     )
     # Either a ready-made bearer token, or client credentials exchanged for one.
     telstra_token: str = field(default_factory=lambda: os.getenv("TELSTRA_TOKEN", ""))
