@@ -28,3 +28,15 @@ def test_honest_fleet_raises_no_high_alert(client):
     # Price of the noisy network model: 13 medium alerts over 200 truck-hours
     # today (dashboard only). Fail if a change makes it much worse.
     assert sum(a["severity"] == "medium" for a in alerts) <= 20
+
+
+def test_attacks_still_caught_when_run_together(client):
+    # What `simulate.py --set attacks` does: every attack at once, on one backend.
+    # Silences from attacked trucks must not pass for a dead zone.
+    events = run(client, ATTACK_TRUCKS, START)
+    failures = []
+    for truck in ATTACK_TRUCKS:
+        ok, why = outcome(truck, [(tick, alert) for tick, alert, _ in events[truck["id"]]])
+        if not ok:
+            failures.append(f"{truck['id']}: {why}")
+    assert failures == []
