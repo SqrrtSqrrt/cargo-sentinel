@@ -28,11 +28,27 @@ if (-not (Test-Path $Python)) {
 }
 if (-not (Test-Path ".env")) { Copy-Item ".env.example" ".env" }
 
+# True when something listens on the port. A plain TCP check: no proxy, no HTTP.
+function Test-Port([int]$Port) {
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $client.ConnectAsync("127.0.0.1", $Port).Wait(1000) -and $client.Connected
+    } catch { $false } finally { $client.Close() }
+}
+
+function Wait-Port([int]$Port, [string]$Name) {
+    Write-Host "Waiting for the $Name on port $Port ..."
+    for ($i = 0; $i -lt 30; $i++) {
+        if (Test-Port $Port) { return }
+        Start-Sleep -Seconds 1
+    }
+    throw "The $Name did not start. Look at the 'CargoSentinel $Name' window."
+}
+
 # An API left over from a previous run would keep its old alerts
-try {
-    Invoke-WebRequest "http://localhost:8000/" -UseBasicParsing -TimeoutSec 2 | Out-Null
+if (Test-Port 8000) {
     Write-Warning "An API is already running on :8000. Close it first for a clean demo."
-} catch { }
+}
 
 Start-Process $Shell -WorkingDirectory (Join-Path $Root "backend") -ArgumentList @(
     "-NoExit", "-Command",
@@ -45,17 +61,16 @@ Start-Process $Shell -WorkingDirectory $Root -ArgumentList @(
     ".venv\Scripts\python.exe -m http.server 8080 --directory dashboard"
 )
 
-# Wait for the API before sending positions
-Write-Host "Waiting for the API on http://localhost:8000 ..."
-$ready = $false
-for ($i = 0; $i -lt 30 -and -not $ready; $i++) {
-    try {
-        Invoke-WebRequest "http://localhost:8000/" -UseBasicParsing -TimeoutSec 2 | Out-Null
-        $ready = $true
-    } catch { Start-Sleep -Seconds 1 }
-}
-if (-not $ready) { throw "The API did not start. Look at the 'CargoSentinel API' window." }
+# Wait for both servers before opening the page and sending positions
+Wait-Port 8000 "API"
+Wait-Port 8080 "dashboard"
 
-Start-Process "http://localhost:8080"
+$Url = "http://localhost:8080"
+try { Start-Process $Url }
+catch {
+    try { Start-Process "explorer.exe" $Url }
+    catch { Write-Warning "Could not open the browser. Open $Url yourself." }
+}
+Write-Host "Dashboard: $Url"
 Write-Host "Running the simulator. Close the two other windows to stop the API and dashboard."
 & $Python simulator\simulate.py @args
