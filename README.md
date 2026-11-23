@@ -109,6 +109,12 @@ make sim         # starts the trucks
 
 Watch the trucks move on the map and the alerts come in on the right.
 
+On Windows without `make`, one command sets up the venv on the first run, opens the API and the dashboard in two windows, and runs the simulator (extra arguments go to the simulator):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\start.ps1
+```
+
 With Docker instead: `make docker-up` starts the API on port 8000 and the dashboard on port 8080. Run the simulator with `make sim`.
 
 ## Mock mode and the Telstra sandbox
