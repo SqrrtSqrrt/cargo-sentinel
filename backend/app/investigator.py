@@ -22,6 +22,7 @@ Guardrails live in code, not in the prompt:
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -30,6 +31,8 @@ from typing import Any
 from . import rules
 from . import telstra_client as telstra
 from .config import settings
+
+log = logging.getLogger("cargo-sentinel.investigator")
 
 MODEL = settings.anthropic_model  # claude-haiku-5-5 by default: fast, small tasks
 MAX_TOOL_CALLS = 8
@@ -267,8 +270,10 @@ def call_tool(ctx: ToolContext, inv: Investigation, name: str, args: dict) -> tu
             result = ACT_TOOLS[name](ctx, args or {}, inv)
         else:
             return {"error": f"unknown tool {name}"}, True
-    except (KeyError, TypeError, ValueError) as exc:
-        result = {"error": f"bad input: {exc}"}
+    except (KeyError, TypeError, ValueError):
+        # Never echo exception text: it would reach API clients through the steps.
+        log.warning("investigator tool %s got bad input", name, exc_info=True)
+        result = {"error": "bad input for this tool, check its schema"}
     is_error = "error" in result
     inv.steps.append({"tool": name, "input": args, "outcome": _outcome(name, result)})
     return result, is_error
@@ -610,8 +615,9 @@ def investigate(ctx: ToolContext, engine: str, client=None) -> Investigation:
             run_llm(ctx, inv, client)
         else:
             run_playbook(ctx, inv)
-    except Exception as exc:  # an investigation must never take the backend down
-        inv.error = f"{type(exc).__name__}: {exc}"[:300]
+    except Exception:  # an investigation must never take the backend down
+        log.exception("investigation of alert %s failed", inv.alert_id)
+        inv.error = "the investigation failed (details in the server logs)"
     if inv.verdict is None:
         # No verdict: the safe default leaves the alert as it is and keeps watching.
         inv.verdict, inv.confidence = "watch", 0.0

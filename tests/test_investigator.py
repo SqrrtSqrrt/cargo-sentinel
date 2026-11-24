@@ -287,7 +287,8 @@ def test_llm_refusal_and_crashes_never_break_the_backend():
         messages = SimpleNamespace(create=lambda **k: (_ for _ in ()).throw(RuntimeError("boom")))
 
     inv = investigator.investigate(ctx, "llm", Broken())
-    assert inv.status == "failed" and "boom" in inv.error
+    assert inv.status == "failed"
+    assert "boom" not in inv.error  # exception text stays in the server logs
 
 
 # --- Explanations through the official SDK ----------------------------------------------
