@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/architecture.svg" alt="CargoSentinel architecture" width="680">
+  <img src="docs/architecture.svg" alt="CargoSentinel architecture: tracker reports and network events go through an integrity gate and a rules engine that compares GPS with the Telstra network; an AI investigator checks medium and high alerts with the Telstra APIs; the dashboard and the dispatcher act, with escalation when nobody acknowledges" width="900">
 </p>
 
 # CargoSentinel
@@ -204,7 +204,7 @@ cargo-sentinel/
 │   ├── threat-model.md        attacks, measured delays, limits
 │   ├── sandbox-checklist.md   what to verify in the Telstra sandbox
 │   ├── pitch-slide.md         the "limits" slide for the pitch
-│   └── architecture.svg
+│   └── architecture.svg       Signal → Insight → Decision → Action, with the APIs
 ├── .github/                   CI, security scans, Claude review, templates
 ├── docker-compose.yml
 ├── Makefile                   make help lists every command
@@ -213,7 +213,7 @@ cargo-sentinel/
 
 ## Data contracts
 
-The simulator, backend and dashboard only talk through two JSON shapes, defined in `contracts/`. Anyone working on one part can mock the other two from these files.
+The simulator, backend and dashboard only talk through the JSON shapes in `contracts/`: position reports, alerts, and Loss of Connectivity events. Anyone working on one part can mock the others from these files.
 
 Position report (`POST /positions`):
 
@@ -225,7 +225,9 @@ Position report (`POST /positions`):
   "connected": true,
   "lat": -28.11747,
   "lon": 153.41976,
-  "postcode": "4217"
+  "postcode": "4217",
+  "suburb": "Surfers Paradise",
+  "seq": 14
 }
 ```
 
@@ -245,7 +247,25 @@ Alert (`GET /alerts`):
   "evidence": [
     { "kind": "NETWORK_MISMATCH", "points": 3, "summary": "the network places the truck 4.5 km from its GPS position, where up to 1.6 km would be normal" },
     { "kind": "FROZEN_GPS", "points": 1, "summary": "the GPS position has not changed for 4 reports while the network position moved" }
-  ]
+  ],
+  "actions": [
+    "Call the driver on a channel other than the tracker.",
+    "Follow the truck on the network trail: its GPS is not trusted.",
+    "No answer within 5 minutes: call the police with the network position."
+  ],
+  "investigation": {
+    "status": "done",
+    "engine": "playbook",
+    "verdict": "escalate",
+    "confidence": 0.75,
+    "summary": "A fresh network fix is 4.5 km from the GPS: it confirms the alert.",
+    "steps": [
+      { "tool": "get_truck_context", "outcome": "level ALERT, score 8" },
+      { "tool": "locate_now", "outcome": "fresh network fix ±1.5 km, 4.5 km from the GPS" },
+      { "tool": "finish", "outcome": "recorded" }
+    ]
+  },
+  "acknowledged_at": null
 }
 ```
 
