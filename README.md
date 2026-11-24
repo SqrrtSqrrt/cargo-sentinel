@@ -33,7 +33,7 @@ The pipeline follows the Signal → Insight → Decision → Action flow from th
 |---|---|
 | **Signal** | A tracker sends its GPS position, or drops off the network. |
 | **Insight** | The detection engine asks the Telstra APIs where the device really is and whether the area has an outage. |
-| **Decision** | A scoring engine turns those answers into a verdict (below). An AI agent scores the risk and explains the evidence in plain English. |
+| **Decision** | A scoring engine turns those answers into a verdict (below). Then an **AI investigator** takes every medium or high alert: it calls the Telstra APIs itself (a fresh network fix, outages where the network sees the truck, the SIM's device, the trucks nearby), decides whether to escalate, keep watching or call it likely benign, and logs every step. |
 | **Action** | Each alert comes with what to do now. High alerts are pushed to the dispatcher (any Slack-compatible webhook) with a map link to the network position. If nobody clicks *Acknowledge* within 5 minutes, the alert is escalated to a second channel, such as the security team or the police liaison. |
 
 ### The rules
@@ -145,9 +145,32 @@ All Telstra calls live in `backend/app/telstra_client.py`. The request bodies fo
 
 In the simulator one tick is one minute, so with `--interval 1` the escalation comes 5 seconds after the alert.
 
-## AI agent
+## AI agents
 
-`backend/app/agent.py` gives each alert a risk score (0 to 100) and a one-sentence explanation for the dispatcher, followed by the evidence behind it. Repeated incidents on the same truck, and evidence well past the threshold, push the score up. Out of the box it uses templates. If `ANTHROPIC_API_KEY` is set, it asks an LLM to write the sentence and falls back to the template on any error.
+**The investigator** (`backend/app/investigator.py`) is the agentic part. The rules decide fast on fixed thresholds, but many alerts stay ambiguous. For every medium or high alert, the investigator:
+
+1. **gathers evidence with tools**, allow-listed:
+   - `get_truck_context`;
+   - `locate_now` (Location Retrieval with `maxAge=0`, compared with the GPS);
+   - `verify_position`;
+   - `check_outages` (around where the network sees the truck);
+   - `check_device` (IMEI and SIM status);
+   - `nearby_trucks`;
+   - `fleet_network_health` (does the network locate the other trucks?);
+2. **decides** on a verdict (escalate, watch or likely benign) with a confidence and two sentences a dispatcher can act on;
+3. **acts**: it can raise a medium alert to high and message the dispatcher once.
+
+Every step shows on the dashboard and in `GET /incidents/{alert_id}`.
+
+The guardrails are in the code, not in the prompt:
+- 8 tool calls at most;
+- it never lowers or closes an alert, which only an operator does;
+- one dispatcher message at most;
+- it never blocks the ingestion of reports.
+
+**Engines.** With `ANTHROPIC_API_KEY` set, Claude Haiku 5.5 (`claude-haiku-5-5`, effort `low`: small, fast tasks) picks the tools in a tool-use loop, through the official `anthropic` SDK. Without a key, an offline playbook runs the same tools in a fixed order and produces the same report, so the demo works anywhere. Set `INVESTIGATOR_ENGINE` to `llm`, `playbook` or `off` to force a choice. The tests drive the Claude loop with a scripted fake client and make no model calls.
+
+**The explainer** (`backend/app/agent.py`) gives each alert a risk score (0 to 100) and a one-sentence explanation followed by the evidence. Out of the box it uses templates; with `ANTHROPIC_API_KEY` set, Claude rewrites the sentence and the template remains the fallback.
 
 ## Repo layout
 
@@ -161,6 +184,7 @@ cargo-sentinel/
 │   │   ├── fleet.py           which SIM and signing key belong to which truck
 │   │   ├── coverage.py        known coverage gaps
 │   │   ├── agent.py           risk score and plain-English explanation
+│   │   ├── investigator.py    AI investigator: tools, guardrails, Claude loop, offline playbook
 │   │   ├── dispatch.py        Action: playbook, notifications, escalation
 │   │   └── config.py          settings and environments, read from .env
 │   ├── Dockerfile

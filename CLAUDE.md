@@ -14,6 +14,7 @@ own view of the device. Deadline: 30 Nov 2026.
 - `backend/app/rules.py`: the detection engine (integrity, evidence, score, silences). This is the core of the project. Thresholds are at the top; `docs/threat-model.md` explains them.
 - `backend/app/telstra_client.py`: every call to a Telstra API (and to Cisco Control Center) goes through here. Nothing else talks to Telstra. `scripts/sandbox_check.py` uses it to check the real APIs.
 - `backend/app/agent.py`: risk score and plain-English explanation per alert.
+- `backend/app/investigator.py`: the agentic step. Claude Haiku 5.5 (or the offline playbook) investigates medium/high alerts with allow-listed tools; guardrails are in code. Tests use a fake client, never the real API.
 - `backend/app/dispatch.py`: the Action step. Playbook per alert type, webhook notifications, escalation when nobody acknowledges.
 - `backend/app/config.py`: all settings come from env vars via this module. Do not call `os.getenv` elsewhere.
 - `simulator/simulate.py`: demo fleet (TRK-001 to TRK-004), `ATTACK_TRUCKS` with their expected outcomes, and a noisy honest fleet. `tests/test_attacks.py` runs them.
