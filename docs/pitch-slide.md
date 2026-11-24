@@ -19,6 +19,8 @@ say "in simulation".
 | Small lie (< 1 km in a city, < 15 km in the bush) | ⚠️ / ❌ | Inside the network's accuracy |
 | Tracker moved to another vehicle | ❌ | Needs a tamper sensor or a second tracker |
 
+**Agentic triage:** an AI investigator checks every medium or high alert with the Telstra APIs (fresh fix, outages, SIM device, nearby trucks), decides, and logs each step. It can escalate, never silence.
+
 **Bottom line:** 0 high alerts across 200 hours of honest driving on a
 noisy network. Every alert says what to do, and one nobody acknowledges
 within 5 minutes is escalated.

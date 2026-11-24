@@ -134,6 +134,11 @@ class Settings:
     anthropic_model: str = field(
         default_factory=lambda: os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5")
     )
+    # AI investigator (app/investigator.py): "auto" uses Claude when ANTHROPIC_API_KEY
+    # is set and the offline playbook otherwise; "llm", "playbook" or "off" to force.
+    investigator_engine: str = field(
+        default_factory=lambda: os.getenv("INVESTIGATOR_ENGINE", "auto")
+    )
 
     def __post_init__(self) -> None:
         if self.app_env not in VALID_ENVS:

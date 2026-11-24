@@ -11,15 +11,17 @@ import hmac
 import logging
 import threading
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from dataclasses import asdict
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from . import dispatch, fleet, rules, telstra_client
+from . import dispatch, fleet, investigator, rules, telstra_client
 from .config import settings
 
 log = logging.getLogger("cargo-sentinel")
@@ -113,7 +115,7 @@ class ClockTick(BaseModel):
 
 # In-memory state is enough for a hackathon demo. FastAPI runs these handlers
 # in a thread pool, so every access goes through _lock.
-_lock = threading.Lock()
+_lock = threading.RLock()  # reentrant: an inline investigation runs under it
 trucks: dict[str, dict] = {}
 alerts: list[dict] = []
 repeats: dict[str, int] = defaultdict(int)
@@ -129,7 +131,13 @@ stats = {
     "telstra_errors": 0,
     "notifications": 0,
     "escalations": 0,
+    "investigations": 0,
+    "agent_escalations": 0,
 }
+# AI investigations by alert id (app/investigator.py)
+investigations: dict[int, investigator.Investigation] = {}
+# Investigations that call real APIs run off the request path.
+_investigation_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="investigator")
 
 # Only one alert of a given type per truck until the situation changes.
 _open: dict[str, str] = {}
@@ -330,11 +338,114 @@ def _record(alert: dict) -> None:
         repeats[alert["truck_id"]] += 1
     if dispatcher.on_alert(alert, rules.parse_ts(alert["timestamp"])):
         stats["notifications"] += 1
+    if alert["severity"] in ("medium", "high"):
+        _start_investigation(alert)
+
+
+def _start_investigation(alert: dict) -> None:
+    """Hand a medium or high alert to the AI investigator (agentic step)."""
+    engine = investigator.engine_for(settings.investigator_engine, settings.anthropic_api_key)
+    state = states.get(alert["truck_id"])
+    phone = fleet.registered_phone(alert["truck_id"])
+    if engine is None or state is None or phone is None:
+        return
+    truck_id = alert["truck_id"]
+    ctx = investigator.ToolContext(
+        alert=alert,
+        state=state,
+        phone=phone,
+        lock=_lock,
+        nearby=lambda lat, lon, km: _nearby(truck_id, lat, lon, km),
+        fleet_health=lambda: _fleet_health(truck_id, rules.parse_ts(alert["timestamp"])),
+        notify=_agent_notify,
+        escalate=_agent_escalate,
+    )
+    alert["investigation"] = {"status": "running", "engine": engine}
+    if engine == "playbook" and telstra_client.MODE == "mock":
+        _finish_investigation(alert, investigator.investigate(ctx, engine))  # instant, offline
+    else:
+        future = _investigation_pool.submit(investigator.investigate, ctx, engine)
+        future.add_done_callback(lambda f: _finish_investigation(alert, f.result()))
+
+
+def _finish_investigation(alert: dict, inv: investigator.Investigation) -> None:
+    with _lock:
+        if alert not in alerts:
+            return  # /reset happened meanwhile
+        investigations[alert["id"]] = inv
+        alert["investigation"] = inv.public()
+        stats["investigations"] += 1
+        if inv.escalated:
+            stats["agent_escalations"] += 1
+
+
+def _nearby(exclude: str, lat: float, lon: float, radius_km: float) -> list[dict]:
+    found = []
+    for entry in trucks.values():
+        if entry["truck_id"] == exclude:
+            continue
+        net = entry.get("network_position") or {}
+        here = (entry.get("lat"), entry.get("lon"))
+        if here[0] is None:
+            here = (net.get("lat"), net.get("lon"))
+        if here[0] is None:
+            continue
+        km = telstra_client.haversine_m(lat, lon, here[0], here[1]) / 1000
+        if km <= radius_km:
+            found.append(
+                {
+                    "truck_id": entry["truck_id"],
+                    "distance_km": round(km, 1),
+                    "status": entry.get("status"),
+                    "connected": entry.get("connected", True),
+                }
+            )
+    return sorted(found, key=lambda t: t["distance_km"])[:8]
+
+
+def _fleet_health(exclude: str, now: datetime) -> dict:
+    others = [s for tid, s in states.items() if tid != exclude]
+    recent = [
+        s for s in others if s.last_trusted and now - s.last_trusted[0] <= timedelta(minutes=5)
+    ]
+    return {"other_trucks": len(others), "confirmed_last_5_min": len(recent)}
+
+
+def _agent_notify(alert: dict, text: str, urgent: bool) -> None:
+    with _lock:
+        dispatcher.note(alert, text, rules.parse_ts(alert["timestamp"]), urgent)
+        stats["notifications"] += 1
+
+
+def _agent_escalate(alert: dict, reason: str) -> None:
+    """The investigator raises a medium alert to high: the dispatcher hears of it now."""
+    with _lock:
+        alert["severity"] = "high"
+        alert["escalated_by"] = f"investigator: {reason}"
+        if dispatcher.on_alert(alert, rules.parse_ts(alert["timestamp"])):
+            stats["notifications"] += 1
 
 
 def _remember(truck_id: str, result: dict) -> dict:
     _last_result[truck_id] = result
     return result
+
+
+@app.get("/incidents")
+def list_incidents(limit: int = 50):
+    """AI investigations, newest first, with every step."""
+    with _lock:
+        recent = sorted(investigations.values(), key=lambda i: i.alert_id, reverse=True)
+        return [asdict(i) for i in recent[:limit]]
+
+
+@app.get("/incidents/{alert_id}")
+def get_incident(alert_id: int):
+    with _lock:
+        inv = investigations.get(alert_id)
+        if inv is None:
+            raise HTTPException(status_code=404, detail="no investigation for this alert")
+        return asdict(inv)
 
 
 @app.get("/trucks")
@@ -394,6 +505,7 @@ def reset():
         _open_integrity.clear()
         _last_result.clear()
         _seen_events.clear()
+        investigations.clear()
         fleet.reset()
         for k in stats:
             stats[k] = 0

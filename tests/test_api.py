@@ -290,3 +290,27 @@ def test_jamming_that_resolves_itself_is_not_escalated(client):
     assert client.post("/positions", json=back).json()["status"] == "ok"
     client.post("/clock", json={"now": "2026-11-20T03:10:00+00:00"})
     assert client.get("/stats").json()["escalations"] == 0
+
+
+def test_alerts_get_an_investigation(client):
+    far = {"network_lat": -28.2, "network_lon": 153.4, "outage_in_area": False}
+    client.post("/positions", json=make_position(timestamp="2026-11-20T03:00:00+00:00", _mock=far))
+    alert = client.get("/alerts").json()[0]
+    assert alert["investigation"]["status"] == "done"
+    assert alert["investigation"]["engine"] == "playbook"  # no API key in tests
+    assert alert["investigation"]["verdict"] == "escalate"
+    incident = client.get(f"/incidents/{alert['id']}").json()
+    assert incident["steps"][0]["tool"] == "get_truck_context"
+    assert client.get("/stats").json()["investigations"] == 1
+    assert client.get("/incidents/999").status_code == 404
+
+
+def test_investigator_can_be_turned_off(client, monkeypatch):
+    from dataclasses import replace
+
+    from app import main
+
+    monkeypatch.setattr(main, "settings", replace(main.settings, investigator_engine="off"))
+    far = {"network_lat": -28.2, "network_lon": 153.4, "outage_in_area": False}
+    client.post("/positions", json=make_position(timestamp="2026-11-20T03:00:00+00:00", _mock=far))
+    assert "investigation" not in client.get("/alerts").json()[0]

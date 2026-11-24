@@ -49,6 +49,32 @@
       "description": "What the dispatcher should do now, for this kind of alert (app/dispatch.py).",
       "items": { "type": "string" }
     },
+    "escalated_by": {
+      "type": "string",
+      "description": "Set when the AI investigator raised this alert from medium to high, with its reason."
+    },
+    "investigation": {
+      "type": "object",
+      "description": "What the AI investigator found (app/investigator.py). Full record: GET /incidents/{id}.",
+      "required": ["status", "engine"],
+      "properties": {
+        "status": { "type": "string", "enum": ["running", "done", "failed"] },
+        "engine": { "type": "string", "enum": ["llm", "playbook"] },
+        "verdict": { "type": ["string", "null"], "enum": ["escalate", "watch", "likely_benign", null] },
+        "confidence": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "summary": { "type": "string" },
+        "recommended_actions": { "type": "array", "items": { "type": "string" } },
+        "escalated": { "type": "boolean" },
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["tool", "outcome"],
+            "properties": { "tool": { "type": "string" }, "outcome": { "type": "string" } }
+          }
+        }
+      }
+    },
     "acknowledged_at": {
       "type": ["string", "null"],
       "format": "date-time",

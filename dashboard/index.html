@@ -28,6 +28,9 @@
     .todo { margin: 6px 0 0; padding-left: 18px; font-size: 12px; }
     .ack { margin-top: 6px; font: inherit; font-size: 12px; padding: 3px 10px; border: 1px solid #c33; border-radius: 4px; background: #fff; color: #c33; cursor: pointer; }
     .acked { margin-top: 6px; font-size: 11px; color: #1d9e75; }
+    .ai { margin-top: 6px; padding: 6px 8px; border-radius: 6px; background: #fff; border: 1px solid #ddd; font-size: 12px; }
+    .ai b { font-weight: 600; }
+    .ai ol { margin: 4px 0 0; padding-left: 18px; color: #555; }
     .empty { color: #999; font-size: 13px; }
   </style>
 </head>
@@ -125,6 +128,20 @@
       return `<details data-id="${esc(a.id)}"${open ? " open" : ""}><summary>Evidence (${evidence.length})</summary><ul>${items}</ul></details>`;
     }
 
+    // What the AI investigator found, with each step it took.
+    function drawInvestigation(a, open) {
+      const inv = a.investigation;
+      if (!inv) return "";
+      if (inv.status === "running") return `<div class="ai">AI investigation running…</div>`;
+      const verdict = { escalate: "Escalate", watch: "Keep watching", likely_benign: "Likely benign" }[inv.verdict] || inv.verdict;
+      const conf = inv.confidence != null ? ` · ${Math.round(inv.confidence * 100)}%` : "";
+      const steps = (inv.steps || []).map(s => `<li>${esc(s.tool)}: ${esc(s.outcome)}</li>`).join("");
+      const engine = inv.engine === "llm" ? "Claude" : "playbook";
+      return `<div class="ai"><b>AI investigation (${esc(engine)}): ${esc(verdict)}${esc(conf)}</b>`
+        + `${inv.escalated ? " · raised to high" : ""}<div>${esc(inv.summary)}</div>`
+        + `<details data-id="ai-${esc(a.id)}"${open ? " open" : ""}><summary>Steps (${(inv.steps || []).length})</summary><ol>${steps}</ol></details></div>`;
+    }
+
     function drawActions(a) {
       const todo = (a.actions || []).map(x => `<li>${esc(x)}</li>`).join("");
       let ack = "";
@@ -154,6 +171,7 @@
         <div class="alert ${esc(a.severity)}">
           <b>${esc(a.truck_id)}</b> · ${esc(a.type.replaceAll("_", " ").toLowerCase())} · risk ${esc(a.risk_score)}
           <div>${esc(a.explanation.split(" Evidence: ")[0])}</div>
+          ${drawInvestigation(a, opened.has("ai-" + a.id))}
           ${drawActions(a)}
           ${drawEvidence(a, opened.has(String(a.id)))}
           <div class="meta">${esc(new Date(a.timestamp).toLocaleTimeString())} · ${esc((a.apis_used || []).join(", ") || "integrity checks")}</div>

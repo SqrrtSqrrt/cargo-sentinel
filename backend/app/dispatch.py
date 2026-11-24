@@ -136,7 +136,15 @@ class Dispatcher:
                 sent.append(self._send(ESCALATION_URL, "escalation", item["alert"], now))
         return sent
 
-    def _send(self, url: str, channel: str, alert: dict, now: datetime) -> dict:
+    def note(self, alert: dict, text: str, now: datetime, urgent: bool = False) -> dict:
+        """A message from the AI investigator about an alert, to the dispatcher."""
+        prefix = "URGENT · " if urgent else ""
+        body = f"{prefix}AI investigation · {alert['type']} · {alert['truck_id']}\n{text}"
+        return self._send(DISPATCH_URL, "investigation", alert, now, body)
+
+    def _send(
+        self, url: str, channel: str, alert: dict, now: datetime, text: str | None = None
+    ) -> dict:
         record = {
             "time": now.isoformat(),
             "channel": channel,
@@ -148,9 +156,12 @@ class Dispatcher:
             record.update(status="logged", detail="no webhook configured")
         else:
             try:
-                r = _client().post(
-                    url, json=message(alert, channel == "escalation"), timeout=TIMEOUT_S
+                body = (
+                    {"text": text, "alert": alert}
+                    if text
+                    else message(alert, channel == "escalation")
                 )
+                r = _client().post(url, json=body, timeout=TIMEOUT_S)
                 ok = r.status_code < 300
                 record.update(status="sent" if ok else "failed", detail=f"HTTP {r.status_code}")
             except httpx.HTTPError as exc:

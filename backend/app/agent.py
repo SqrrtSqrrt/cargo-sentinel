@@ -11,7 +11,7 @@ the dispatcher can see why, not only what.
 
 from __future__ import annotations
 
-import httpx
+import anthropic
 
 from .config import settings
 
@@ -95,7 +95,7 @@ def explain(
     if settings.anthropic_api_key:
         try:
             return _llm_explain(alert_type, truck_id, gap_km, text)
-        except (httpx.HTTPError, KeyError, IndexError):
+        except (anthropic.APIError, ValueError):
             pass
     return text
 
@@ -112,6 +112,19 @@ def evidence_sentence(evidence: list[dict] | None, limit: int = 3) -> str:
     return f"Evidence: {text[0].upper()}{text[1:]}."
 
 
+_client = None
+
+
+def _llm_client():
+    """Official Anthropic SDK client, created on first use (timeout on every call)."""
+    global _client
+    if _client is None:
+        _client = anthropic.Anthropic(
+            api_key=settings.anthropic_api_key, timeout=15.0, max_retries=1
+        )
+    return _client
+
+
 def _llm_explain(alert_type: str, truck_id: str, gap_km: float | None, draft: str) -> str:
     prompt = (
         "You write one-sentence alerts for a truck fleet dispatcher. "
@@ -120,19 +133,14 @@ def _llm_explain(alert_type: str, truck_id: str, gap_km: float | None, draft: st
         f"Draft, with the evidence: {draft}\n"
         "Rewrite it in plain English, one or two sentences, no jargon, keep the key evidence."
     )
-    r = httpx.post(
-        "https://api.anthropic.com/v1/messages",
-        headers={
-            "x-api-key": settings.anthropic_api_key,
-            "anthropic-version": "2023-06-01",
-            "content-type": "application/json",
-        },
-        json={
-            "model": settings.anthropic_model,
-            "max_tokens": 160,
-            "messages": [{"role": "user", "content": prompt}],
-        },
-        timeout=15,
+    response = _llm_client().messages.create(
+        model=settings.anthropic_model,
+        max_tokens=1024,  # room for adaptive thinking plus two sentences
+        output_config={"effort": "low"},
+        messages=[{"role": "user", "content": prompt}],
     )
-    r.raise_for_status()
-    return r.json()["content"][0]["text"].strip()
+    # Read blocks by type: a response can start with thinking blocks.
+    text = "".join(b.text for b in response.content if b.type == "text").strip()
+    if response.stop_reason == "refusal" or not text:
+        raise ValueError("no explanation returned")
+    return text
