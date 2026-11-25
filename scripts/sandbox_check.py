@@ -4,8 +4,8 @@ Runs the checks V1-V8 and V12 against the real APIs, prints what each one
 found, writes a JSON report, and saves every raw answer as a fixture (phone
 numbers masked, coordinates rounded) so the tests can replay it.
 
-Needs TELSTRA_MODE=sandbox and TELSTRA_TOKEN in .env. Every call goes through
-backend/app/telstra_client.py, with its timeouts.
+Needs TELSTRA_MODE=sandbox and a token or credentials in .env (see .env.example).
+Every call goes through backend/app/telstra_client.py, with its timeouts.
 
 Usage:
     python scripts/sandbox_check.py --phone +614XXXXXXXX
@@ -77,7 +77,13 @@ def check(args, rec: Recorder) -> dict:
         if isinstance(token, tc.NetworkUnavailable):
             auth[api] = token.reason
         else:
-            auth[api] = "static TELSTRA_TOKEN" if tc.TOKEN else "token obtained"
+            auth[api] = (
+                f"static TELSTRA_{api}_TOKEN"
+                if tc.TOKENS.get(api)
+                else "static TELSTRA_TOKEN"
+                if tc.TOKEN
+                else "token obtained"
+            )
     found["V9_auth"] = auth
 
     lat, lon = args.lat, args.lon
@@ -166,7 +172,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if tc.MODE != "sandbox":
-        print("Set TELSTRA_MODE=sandbox and TELSTRA_TOKEN in .env first.", file=sys.stderr)
+        print("Set TELSTRA_MODE=sandbox and a Telstra token in .env first.", file=sys.stderr)
         return 2
     rec = Recorder(save=not args.no_save)
     found = check(args, rec)

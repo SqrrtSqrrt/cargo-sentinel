@@ -79,6 +79,7 @@ def sandbox(monkeypatch):
 
         monkeypatch.setattr(tc, "MODE", "sandbox")
         monkeypatch.setattr(tc, "TOKEN", "test-token")
+        monkeypatch.setattr(tc, "TOKENS", {})
         transport = httpx.MockTransport(recording)
         monkeypatch.setattr(
             tc, "_http", httpx.Client(base_url="https://sandbox.test", transport=transport)
@@ -282,6 +283,7 @@ def oauth(monkeypatch):
 
     monkeypatch.setattr(tc, "MODE", "sandbox")
     monkeypatch.setattr(tc, "TOKEN", "")
+    monkeypatch.setattr(tc, "TOKENS", {})
     monkeypatch.setattr(tc, "TOKEN_URL", "https://auth.test/v2/oauth/token")
     monkeypatch.setattr(
         tc,
@@ -345,6 +347,23 @@ def test_static_token_wins(oauth, monkeypatch):
     assert oauth["api_calls"][0][1] == "Bearer hand-made"
 
 
+def test_each_api_can_have_its_own_static_token(oauth, monkeypatch):
+    # The TDev console gives a token per API key, so one token may not fit all APIs.
+    monkeypatch.setattr(tc, "TOKENS", {"LOCATION_RETRIEVAL": "lr-console"})
+    monkeypatch.setattr(tc, "TOKEN", "shared")
+    tc.retrieve_location(PHONE, None)
+    tc.verify_location(PHONE, -28.0, 153.4, 2000, None)
+    assert oauth["token_calls"] == []
+    assert [auth for _, auth in oauth["api_calls"]] == ["Bearer lr-console", "Bearer shared"]
+
+
+def test_api_without_its_own_token_falls_back_on_credentials(oauth, monkeypatch):
+    monkeypatch.setattr(tc, "TOKENS", {"NETWORK_AVAILABILITY": "na-console"})
+    tc.retrieve_location(PHONE, None)
+    assert [f["client_id"] for f in oauth["token_calls"]] == ["lr-id"]
+    assert oauth["api_calls"][0][1] == "Bearer token-for-lr-id"
+
+
 # --- Network Availability as documented on the TDev portal ----------------------
 
 
@@ -393,3 +412,15 @@ def test_outage_lookup_needs_suburb_state_and_postcode(sandbox):
     assert tc.outages("3000", None) == tc.NetworkUnavailable("NO_AREA")
     assert tc.outages("30000", None, "Melbourne") == tc.NetworkUnavailable("NO_AREA")
     assert calls == []
+
+
+def test_sandbox_mode_accepts_a_single_api_token(monkeypatch):
+    from app.config import Settings
+
+    monkeypatch.setenv("TELSTRA_MODE", "sandbox")
+    monkeypatch.setenv("TELSTRA_TOKEN", "")
+    monkeypatch.setenv("TELSTRA_NETWORK_AVAILABILITY_TOKEN", "na-console")
+    for api in ("LOCATION_VERIFICATION", "LOCATION_RETRIEVAL", "NETWORK_AVAILABILITY"):
+        monkeypatch.delenv(f"TELSTRA_{api}_CLIENT_ID", raising=False)
+    monkeypatch.delenv("TELSTRA_CLIENT_ID", raising=False)
+    assert Settings().telstra_tokens == {"NETWORK_AVAILABILITY": "na-console"}
