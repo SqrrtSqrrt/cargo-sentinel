@@ -288,11 +288,12 @@ make help     # every available command
 - [x] Watchdog for trackers that go quiet without any event
 - [x] Webhook endpoint for Loss of Connectivity events (tested with simulated events only)
 - [x] SIM-to-device check through Cisco Control Center (mock only)
-- [ ] Polish the dashboard: truck icons, trail lines, alert sound for high severity
+- [x] Polish the dashboard: truck icons, trail lines, alert sound for high severity
 - [x] More realistic scenarios: rural coverage gaps, outages, attack scenarios ([threat model](docs/threat-model.md))
 - [x] Measure false alarms over a longer simulated run (20 honest trucks × 10 h: 0 high alerts)
 - [ ] Calibrate the thresholds on real network fixes ([sandbox checklist](docs/sandbox-checklist.md) V4, V5)
-- [ ] Demo video, final architecture diagram, elevator pitch
+- [x] Final architecture diagram ([PNG](docs/architecture.png)), elevator pitch and video script ([pitch](docs/pitch.md))
+- [ ] Demo video (scene 6 needs the real sandbox)
 - [ ] Submit on Brightidea (target 27 Nov)
 
 ## Team
