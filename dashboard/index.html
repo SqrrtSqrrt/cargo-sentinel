@@ -164,7 +164,11 @@
 
     function drawAlerts(alerts) {
       const box = document.getElementById("alerts");
-      if (!alerts.length) return;
+      // An empty list (after /reset) must clear the old cards, not keep them.
+      if (!alerts.length) {
+        box.innerHTML = '<div class="empty">No alerts yet. Start the simulator.</div>';
+        return;
+      }
       // Keep open the evidence lists the user expanded.
       const opened = new Set([...box.querySelectorAll("details[open]")].map(d => d.dataset.id));
       box.innerHTML = alerts.map(a => `
