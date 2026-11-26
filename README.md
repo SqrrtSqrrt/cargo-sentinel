@@ -111,9 +111,13 @@ Watch the trucks move on the map and the alerts come in on the right.
 
 With Docker instead: `make docker-up` starts the API on port 8000 and the dashboard on port 8080. Run the simulator with `make sim`.
 
+`make attacks` runs the 18 attack scenarios (plus one honest truck crossing the coverage gap) and prints what was caught, and when. `make honest` runs 20 honest trucks for 10 simulated hours to count false alarms. Both need the API running.
+
 ## Mock mode and the Telstra sandbox
 
 By default the backend runs in **mock mode**. It makes no network calls, and the Telstra answers are built from a `_mock` block the simulator attaches to each position (what the network "really" sees). That keeps the demo working offline and makes every scenario reproducible.
+
+> **Status (26 Nov):** our TDev sandbox keys never left "Provisioning your API key", and every token request returns `401 invalid_client`, including the curl the TDev console generates itself. So the demo and every number in this README run on mocks. The mocks follow the documented contracts: Network Availability as described on its TDev page (OAuth client credentials, `Correlation-Id` header, `past`/`current`/`near_future`/`far_future` lists, WKT affected area), and Location Verification and Retrieval as specified by CAMARA. Switching to the real APIs is a configuration change, below.
 
 To call the real TDev sandbox instead, set these in your `.env`:
 
@@ -282,16 +286,18 @@ make help     # every available command
 
 - [x] Architecture, data contracts, working end-to-end prototype in mock mode
 - [x] Repo tooling: environments, tests, CI, security scans, AI review
-- [ ] Get sandbox access and confirm the real endpoints for the four APIs
-- [ ] Switch `telstra_client.py` to sandbox mode and record real responses
+- [x] Client wired to the TDev sandbox gateway, with OAuth client credentials per API
+- [ ] Confirm the real endpoints and record real responses (blocked: sandbox keys stuck in provisioning, demo runs on the documented contracts)
 - [x] Watchdog for trackers that go quiet without any event
 - [x] Webhook endpoint for Loss of Connectivity events (tested with simulated events only)
 - [x] SIM-to-device check through Cisco Control Center (mock only)
 - [ ] Polish the dashboard: truck icons, trail lines, alert sound for high severity
 - [x] More realistic scenarios: rural coverage gaps, outages, attack scenarios ([threat model](docs/threat-model.md))
 - [x] Measure false alarms over a longer simulated run (20 honest trucks × 10 h: 0 high alerts)
-- [ ] Calibrate the thresholds on real network fixes ([sandbox checklist](docs/sandbox-checklist.md) V4, V5)
-- [ ] Demo video, final architecture diagram, elevator pitch
+- [ ] Calibrate the thresholds on real network fixes ([sandbox checklist](docs/sandbox-checklist.md) V4, V5), once sandbox access works
+- [x] AI investigator (Claude Haiku 5.5, offline playbook fallback)
+- [x] Final architecture diagram, elevator pitch and submission texts ([docs/submission.md](docs/submission.md))
+- [ ] Record the demo video ([docs/demo-script.md](docs/demo-script.md))
 - [ ] Submit on Brightidea (target 27 Nov)
 
 ## Team
