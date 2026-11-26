@@ -1,4 +1,4 @@
-.PHONY: help setup run sim dashboard test lint format check docker-up docker-down clean
+.PHONY: help setup run sim attacks honest dashboard test lint format check docker-up docker-down clean
 
 PY ?= python3
 VENV := .venv
@@ -20,6 +20,12 @@ run:  ## Start the API on http://localhost:8000
 
 sim:  ## Run the truck simulator against the local API
 	$(BIN)/python simulator/simulate.py
+
+attacks:  ## Run every attack scenario against the local API and print the report
+	$(BIN)/python simulator/simulate.py --set attacks --interval 0 --report
+
+honest:  ## Run the noisy honest fleet (false-alarm check) and print the report
+	$(BIN)/python simulator/simulate.py --set honest --interval 0 --report
 
 dashboard:  ## Serve the dashboard on http://localhost:8080
 	$(BIN)/python -m http.server 8080 --directory dashboard
