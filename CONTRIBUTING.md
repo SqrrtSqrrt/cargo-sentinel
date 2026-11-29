@@ -19,7 +19,7 @@ The backend reads its settings from environment variables, loaded from `.env` if
 | `APP_ENV` | Telstra APIs | Used for |
 |---|---|---|
 | `development` (default) | mocked, offline | day-to-day work, tests, CI |
-| `sandbox` | real TDev sandbox | checking the integration, needs `TELSTRA_TOKEN` |
+| `sandbox` | real TDev sandbox | checking the integration, needs Telstra tokens or credentials (see `.env.example`) |
 | `demo` | either | the build used for the video and the finale |
 
 The app refuses to start in sandbox mode without a token, so a missing secret fails loudly instead of silently falling back to mocks.

@@ -54,7 +54,7 @@ A Google Drive folder (or the GitHub repository made public) with:
 |---|---|
 | 1. Working prototype or simulation | The repository: backend, simulator, dashboard. `make setup`, `make run`, `make dashboard`, `make sim` |
 | 2. Demo video | To record with [demo-script.md](demo-script.md), about 2 min 30 |
-| 3. Architecture diagram | [architecture.svg](architecture.svg) (also at the top of the README) |
+| 3. Architecture diagram | [architecture.svg](architecture.svg), [PNG export](architecture.png) (also at the top of the README) |
 | 4. How APIs and signals drive the system | README sections *How it works*, *Telstra APIs used* and *AI agents*; [threat-model.md](threat-model.md) for the decision logic |
 | 5. Use case, outcomes and impact | Below, and [pitch-slide.md](pitch-slide.md) |
 

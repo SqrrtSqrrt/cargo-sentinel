@@ -49,6 +49,7 @@ def telstra(request):
 def fake_apis(monkeypatch):
     monkeypatch.setattr(tc, "MODE", "sandbox")
     monkeypatch.setattr(tc, "TOKEN", "test-token")
+    monkeypatch.setattr(tc, "TOKENS", {"NETWORK_AVAILABILITY": "na-token"})
     monkeypatch.setattr(tc, "CC_USER", "u")
     monkeypatch.setattr(tc, "CC_API_KEY", "k")
     monkeypatch.setattr(
@@ -83,6 +84,7 @@ def test_sandbox_check_answers_the_checklist(fake_apis, tmp_path, monkeypatch, c
     assert code == 0
     found = json.loads(report.read_text())["found"]
     assert found["V9_auth"]["LOCATION_RETRIEVAL"] == "static TELSTRA_TOKEN"
+    assert found["V9_auth"]["NETWORK_AVAILABILITY"] == "static TELSTRA_NETWORK_AVAILABILITY_TOKEN"
     assert found["V4_radius_m"] == {"min": 800, "median": 800, "max": 800}
     assert found["V3_radius_answers"] == {
         "500": "INVALID_AREA",
