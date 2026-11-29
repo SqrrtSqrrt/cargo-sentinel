@@ -6,48 +6,118 @@
   <title>CargoSentinel</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
   <style>
+    :root {
+      --ink: #2c2c2a; --muted: #6f6e69; --line: #e4e2da; --paper: #f7f6f2; --card: #fff;
+      --ok: #1d9e75; --high: #e24b4a; --medium: #ba7517; --info: #378add; --off: #888780;
+    }
     * { box-sizing: border-box; }
-    body { margin: 0; font-family: -apple-system, Segoe UI, Helvetica, Arial, sans-serif; color: #2c2c2a; background: #f7f6f2; display: grid; grid-template-columns: 1fr 380px; height: 100vh; }
-    #map { height: 100vh; }
-    aside { overflow-y: auto; padding: 20px; border-left: 1px solid #ddd; background: #fff; }
-    h1 { font-size: 20px; font-weight: 500; margin: 0 0 4px; }
-    .sub { color: #777; font-size: 13px; margin-bottom: 16px; }
-    .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 20px; }
-    .stat { background: #f7f6f2; border-radius: 8px; padding: 10px; }
-    .stat b { display: block; font-size: 22px; font-weight: 500; }
-    .stat span { font-size: 12px; color: #777; }
-    .alert { border-left: 3px solid #888; padding: 8px 10px; margin-bottom: 10px; background: #fafafa; font-size: 13px; }
-    .alert.high { border-color: #e24b4a; background: #fcebeb; }
-    .alert.medium { border-color: #ba7517; background: #faeeda; }
-    .alert.info { border-color: #378add; background: #e6f1fb; }
-    .alert .meta { font-size: 11px; color: #777; margin-top: 4px; }
+    body { margin: 0; font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; color: var(--ink); background: var(--paper); display: grid; grid-template-columns: 1fr 400px; height: 100vh; }
+    #map { height: 100vh; background: #e9e7e0; }
+    .nomap { display: grid; place-items: center; height: 100%; color: var(--muted); font-size: 14px; }
+    aside { overflow-y: auto; border-left: 1px solid var(--line); background: var(--card); }
+    header { position: sticky; top: 0; z-index: 2; background: var(--card); padding: 16px 20px 12px; border-bottom: 1px solid var(--line); }
+    .top { display: flex; align-items: center; gap: 10px; }
+    h1 { font-size: 20px; font-weight: 600; margin: 0; flex: 1; }
+    .sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
+    .live { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+    .live i { width: 8px; height: 8px; border-radius: 50%; background: var(--off); }
+    .live.on i { background: var(--ok); box-shadow: 0 0 0 3px #1d9e7533; }
+    .live.down i { background: var(--high); }
+    .sound { font: inherit; font-size: 12px; padding: 3px 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); color: var(--muted); cursor: pointer; }
+    .sound[aria-pressed="true"] { border-color: var(--ink); color: var(--ink); }
+    section { padding: 14px 20px; border-bottom: 1px solid var(--line); }
+    h2 { font-size: 11px; font-weight: 700; letter-spacing: 1.2px; text-transform: uppercase; color: var(--muted); margin: 0 0 10px; }
+    .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    .stat { background: var(--paper); border-radius: 8px; padding: 8px 10px; }
+    .stat b { display: block; font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .stat span { font-size: 11.5px; color: var(--muted); }
+    .stat.hot b { color: var(--high); }
+    .trucks { display: grid; gap: 4px; }
+    .truck-row { display: grid; grid-template-columns: 10px 70px 1fr auto; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: 6px; background: none; font: inherit; font-size: 13px; text-align: left; cursor: pointer; color: inherit; }
+    .truck-row:hover, .truck-row:focus-visible { background: var(--paper); }
+    .dot { width: 10px; height: 10px; border-radius: 50%; }
+    .truck-row .st { color: var(--muted); }
+    .truck-row .seen { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+    .alert { border-left: 3px solid var(--off); border-radius: 0 8px 8px 0; padding: 10px 12px; margin-bottom: 10px; background: #fafaf8; font-size: 13px; }
+    .alert.high { border-color: var(--high); background: #fcebeb; }
+    .alert.medium { border-color: var(--medium); background: #faeeda; }
+    .alert.info { border-color: var(--info); background: #e6f1fb; }
+    .alert.fresh { animation: flash 1.2s ease-out 2; }
+    @keyframes flash { 50% { box-shadow: 0 0 0 3px #e24b4a55; } }
+    .alert .head { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; }
+    .badge { font-size: 10.5px; font-weight: 700; letter-spacing: .6px; text-transform: uppercase; padding: 1px 6px; border-radius: 4px; color: #fff; background: var(--off); }
+    .high .badge { background: var(--high); } .medium .badge { background: var(--medium); } .info .badge { background: var(--info); }
+    .goto { border: 0; background: none; padding: 0; font: inherit; font-weight: 700; color: inherit; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+    .kind { color: var(--muted); }
+    .risk { margin-left: auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .alert .meta { font-size: 11px; color: var(--muted); margin-top: 6px; }
     .alert details { margin-top: 4px; font-size: 12px; }
     .alert summary { cursor: pointer; color: #555; }
     .alert ul { margin: 4px 0 0; padding-left: 18px; }
     .pts { font-variant-numeric: tabular-nums; color: #555; }
     .todo { margin: 6px 0 0; padding-left: 18px; font-size: 12px; }
     .ack { margin-top: 6px; font: inherit; font-size: 12px; padding: 3px 10px; border: 1px solid #c33; border-radius: 4px; background: #fff; color: #c33; cursor: pointer; }
-    .acked { margin-top: 6px; font-size: 11px; color: #1d9e75; }
+    .acked { margin-top: 6px; font-size: 11px; color: var(--ok); }
     .ai { margin-top: 6px; padding: 6px 8px; border-radius: 6px; background: #fff; border: 1px solid #ddd; font-size: 12px; }
     .ai b { font-weight: 600; }
     .ai ol { margin: 4px 0 0; padding-left: 18px; color: #555; }
     .empty { color: #999; font-size: 13px; }
+
+    /* Map markers */
+    .truck-icon { background: none; border: 0; }
+    .truck-pin { display: flex; align-items: center; gap: 4px; transform: translate(-14px, -14px); }
+    .truck-pin .disc { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; background: var(--c); border: 2px solid #fff; box-shadow: 0 1px 4px #0005; }
+    .truck-pin.untrusted .disc { background: #fff; border: 2px dashed var(--c); }
+    .truck-pin.untrusted svg { fill: var(--c); }
+    .truck-pin.silent .disc { opacity: .55; }
+    .truck-pin svg { width: 16px; height: 16px; fill: #fff; }
+    .truck-pin .tag { font-size: 11px; font-weight: 700; padding: 1px 5px; border-radius: 4px; background: #fffe; color: var(--ink); box-shadow: 0 1px 3px #0003; white-space: nowrap; }
+    .truck-pin.alerting .disc { animation: pulse 1.4s ease-out infinite; }
+    @keyframes pulse { 0% { box-shadow: 0 0 0 0 var(--c); } 100% { box-shadow: 0 0 0 14px #0000; } }
+    .legend { background: #fffffff0; padding: 8px 10px; border-radius: 8px; font-size: 12px; line-height: 1.7; box-shadow: 0 1px 4px #0003; color: var(--ink); }
+    .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
+    .legend .ln { display: inline-block; width: 18px; margin-right: 6px; vertical-align: 3px; border-top: 2px solid var(--muted); }
+    .legend .ln.dash { border-top-style: dashed; }
+
+    @media (max-width: 800px) {
+      body { grid-template-columns: 1fr; grid-template-rows: 45vh auto; height: auto; }
+      #map { height: 45vh; }
+      aside { border-left: 0; }
+      .stats { grid-template-columns: repeat(2, 1fr); }
+      .legend { display: none; }
+    }
+    @media (prefers-reduced-motion: reduce) { .alert.fresh, .truck-pin.alerting .disc { animation: none; } }
   </style>
 </head>
 <body>
   <div id="map"></div>
   <aside>
-    <h1>CargoSentinel</h1>
-    <div class="sub">Live fleet integrity, Brisbane to Sydney</div>
-    <div class="stats">
-      <div class="stat"><b id="s-trucks">0</b><span>trucks tracked</span></div>
-      <div class="stat"><b id="s-alerts">0</b><span>alerts raised</span></div>
-      <div class="stat"><b id="s-losses">0</b><span>signal drops</span></div>
-      <div class="stat"><b id="s-avoided">0</b><span>false alarms avoided</span></div>
-      <div class="stat"><b id="s-notified">0</b><span>dispatcher notified</span></div>
-      <div class="stat"><b id="s-escalated">0</b><span>escalated, no ack</span></div>
-    </div>
-    <div id="alerts"><div class="empty">No alerts yet. Start the simulator.</div></div>
+    <header>
+      <div class="top">
+        <h1>CargoSentinel</h1>
+        <span class="live" id="live"><i></i><span>connecting</span></span>
+        <button class="sound" id="sound" aria-pressed="false" title="Play a sound on new high alerts">Sound off</button>
+      </div>
+      <div class="sub">Live fleet integrity, Brisbane to Sydney</div>
+    </header>
+    <section>
+      <div class="stats">
+        <div class="stat"><b id="s-trucks">0</b><span>trucks tracked</span></div>
+        <div class="stat" id="stat-alerts"><b id="s-alerts">0</b><span>alerts raised</span></div>
+        <div class="stat"><b id="s-avoided">0</b><span>false alarms avoided</span></div>
+        <div class="stat"><b id="s-losses">0</b><span>signal drops</span></div>
+        <div class="stat"><b id="s-notified">0</b><span>dispatcher notified</span></div>
+        <div class="stat"><b id="s-escalated">0</b><span>escalated, no ack</span></div>
+      </div>
+    </section>
+    <section>
+      <h2>Fleet</h2>
+      <div class="trucks" id="trucks"><div class="empty">No trucks yet.</div></div>
+    </section>
+    <section>
+      <h2>Alerts</h2>
+      <div id="alerts"><div class="empty">No alerts yet. Start the simulator.</div></div>
+    </section>
   </aside>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -63,59 +133,116 @@
       ok: "#1d9e75", GPS_SPOOFING: "#e24b4a", JAMMING_SUSPECTED: "#e24b4a", REPORT_INTEGRITY: "#e24b4a", DEVICE_TAMPERING: "#e24b4a",
       LOCATION_UNCERTAIN: "#ba7517", LOCATION_UNVERIFIABLE: "#ba7517", KNOWN_OUTAGE: "#378add", COVERAGE_GAP: "#378add",
     };
-
-    // The map is optional: if Leaflet fails to load, stats and alerts still update.
-    let layer = null;
-    if (window.L) {
-      const map = L.map("map").setView([-30.6, 152.8], 6);
-      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { attribution: "© OpenStreetMap" }).addTo(map);
-      layer = L.layerGroup().addTo(map);
-    }
-
-    async function refresh() {
-      try {
-        const [trucks, alerts, stats] = await Promise.all(
-          ["/trucks", "/alerts", "/stats"].map(p => fetch(API + p).then(r => r.json()))
-        );
-        drawTrucks(trucks);
-        drawAlerts(alerts);
-        document.getElementById("s-trucks").textContent = trucks.length;
-        document.getElementById("s-alerts").textContent = stats.alerts_raised;
-        document.getElementById("s-losses").textContent = stats.signal_losses;
-        document.getElementById("s-avoided").textContent = stats.false_alarms_avoided;
-        document.getElementById("s-notified").textContent = stats.notifications ?? 0;
-        document.getElementById("s-escalated").textContent = stats.escalations ?? 0;
-      } catch (e) {
-        console.log("Backend not reachable yet", e);
-      }
-    }
+    const HIGH = new Set(["GPS_SPOOFING", "JAMMING_SUSPECTED", "REPORT_INTEGRITY", "DEVICE_TAMPERING"]);
+    const TRUCK_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 6h12v9H2zM14 9h4l3 3v3h-7zM6 19a2 2 0 1 1 0-4 2 2 0 0 1 0 4zm11 0a2 2 0 1 1 0-4 2 2 0 0 1 0 4z"/></svg>';
+    const GPS_TRAIL_MAX = 180;
 
     // Everything from the API is escaped before it goes into HTML.
     const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+    const label = s => String(s ?? "").replaceAll("_", " ").toLowerCase();
+    const store = {
+      get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+      set(k, v) { try { localStorage.setItem(k, v); } catch { /* private mode: not remembered */ } },
+    };
+
+    // --- Map (optional: if Leaflet fails to load, the sidebar still updates) ---
+    let map = null, layer = null, fitted = false;
+    if (window.L) {
+      map = L.map("map", { zoomControl: true }).setView([-30.6, 152.8], 6);
+      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { attribution: "© OpenStreetMap" }).addTo(map);
+      layer = L.layerGroup().addTo(map);
+      const legend = L.control({ position: "bottomleft" });
+      legend.onAdd = () => {
+        const div = L.DomUtil.create("div", "legend");
+        div.innerHTML = '<div><i style="background:#1d9e75"></i>GPS confirmed by the network</div>'
+          + '<div><i style="background:#ba7517"></i>GPS uncertain</div>'
+          + '<div><i style="background:#e24b4a"></i>Spoofing or jamming</div>'
+          + '<div><i style="background:#378add"></i>Silent, but explained</div>'
+          + '<div><span class="ln"></span>GPS trail</div>'
+          + '<div><span class="ln dash"></span>Network position and trail</div>';
+        return div;
+      };
+      legend.addTo(map);
+    } else {
+      document.getElementById("map").innerHTML = '<div class="nomap">Map unavailable (Leaflet did not load). Alerts still update.</div>';
+    }
+
+    const gpsTrails = new Map();   // truck_id -> [[lat, lon], ...], kept by the page
+    const markers = new Map();     // truck_id -> [lat, lon] of the last marker, for "go to"
+
+    function remember(t) {
+      if (t.lat == null) return;
+      const trail = gpsTrails.get(t.truck_id) || [];
+      const last = trail[trail.length - 1];
+      if (!last || last[0] !== t.lat || last[1] !== t.lon) trail.push([t.lat, t.lon]);
+      if (trail.length > GPS_TRAIL_MAX) trail.shift();
+      gpsTrails.set(t.truck_id, trail);
+    }
+
+    function truckIcon(t, color, gpsTrusted) {
+      const cls = ["truck-pin"];
+      if (!gpsTrusted) cls.push("untrusted");
+      if (t.connected === false) cls.push("silent");
+      if (HIGH.has(t.status)) cls.push("alerting");
+      return L.divIcon({
+        className: "truck-icon", iconSize: [0, 0],
+        html: `<div class="${cls.join(" ")}" style="--c:${color}"><div class="disc">${TRUCK_SVG}</div><span class="tag">${esc(t.truck_id)}</span></div>`,
+      });
+    }
 
     function drawTrucks(trucks) {
       if (!layer) return;
       layer.clearLayers();
+      markers.clear();
       for (const t of trucks) {
         const color = COLORS[t.status] || "#888";
         // When the GPS is not trusted, the network trail is where the truck really went.
         const gpsTrusted = t.level !== "ALERT" && t.level !== "WATCH";
+        const gps = gpsTrails.get(t.truck_id) || [];
+        if (gps.length > 1) L.polyline(gps, { color, weight: 2.5, opacity: gpsTrusted ? 0.55 : 0.3 }).addTo(layer);
         const trail = t.network_trail || [];
         if (!gpsTrusted && trail.length > 1) {
-          L.polyline(trail, { color, weight: 3, opacity: 0.7 })
-            .bindTooltip(`${esc(t.truck_id)} (network trail)`).addTo(layer);
-        }
-        if (t.lat != null) {
-          L.circleMarker([t.lat, t.lon], { radius: 8, color, fillColor: color, fillOpacity: gpsTrusted ? 0.9 : 0.2 })
-            .bindTooltip(`${esc(t.truck_id)} (GPS${gpsTrusted ? "" : ", not trusted"})`).addTo(layer);
+          L.polyline(trail, { color, weight: 3, opacity: 0.8, dashArray: "6 6" })
+            .bindTooltip(`${esc(t.truck_id)}: network trail, where the truck really went`).addTo(layer);
         }
         const net = t.network_position;
         if (net) {
-          L.circle([net.lat, net.lon], { radius: net.radius_m, color, dashArray: "4 4", fillOpacity: 0.1 })
-            .bindTooltip(`${esc(t.truck_id)} (network position)`).addTo(layer);
-          if (t.lat != null) L.polyline([[t.lat, t.lon], [net.lat, net.lon]], { color, dashArray: "4 4" }).addTo(layer);
+          L.circle([net.lat, net.lon], { radius: net.radius_m, color, weight: 1.5, dashArray: "4 4", fillOpacity: 0.08 })
+            .bindTooltip(`${esc(t.truck_id)}: network position ±${(net.radius_m / 1000).toFixed(1)} km`).addTo(layer);
+          if (t.lat != null) L.polyline([[t.lat, t.lon], [net.lat, net.lon]], { color, weight: 1.5, dashArray: "4 4" }).addTo(layer);
+        }
+        const at = t.lat != null ? [t.lat, t.lon] : net ? [net.lat, net.lon] : null;
+        if (at) {
+          const what = t.connected === false ? "signal lost" : gpsTrusted ? "GPS" : "GPS, not trusted";
+          L.marker(at, { icon: truckIcon(t, color, gpsTrusted), keyboard: false })
+            .bindTooltip(`${esc(t.truck_id)} (${esc(what)})`, { direction: "top", offset: [0, -16] }).addTo(layer);
+          markers.set(t.truck_id, at);
         }
       }
+      if (!fitted && markers.size) {
+        map.fitBounds(L.latLngBounds([...markers.values()]).pad(0.3), { maxZoom: 9 });
+        fitted = true;
+      }
+    }
+
+    function goTo(truckId) {
+      const at = markers.get(truckId);
+      if (map && at) map.flyTo(at, Math.max(map.getZoom(), 10), { duration: 0.8 });
+    }
+
+    // --- Sidebar ---
+    // Report times come from the trucks (simulated time in the demo), so show the clock time.
+    const clock = ts => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+    function drawFleet(trucks) {
+      const box = document.getElementById("trucks");
+      if (!trucks.length) { box.innerHTML = '<div class="empty">No trucks yet.</div>'; return; }
+      box.innerHTML = trucks.map(t => {
+        const color = COLORS[t.status] || "#888";
+        const status = t.status === "ok" ? (t.connected === false ? "signal lost" : "all good") : label(t.status);
+        return `<button class="truck-row" data-goto="${esc(t.truck_id)}"><span class="dot" style="background:${color}"></span>`
+          + `<b>${esc(t.truck_id)}</b><span class="st">${esc(status)}</span><span class="seen">${esc(t.last_seen ? clock(t.last_seen) : "")}</span></button>`;
+      }).join("");
     }
 
     function drawEvidence(a, open) {
@@ -153,33 +280,99 @@
       return (todo ? `<ul class="todo">${todo}</ul>` : "") + ack;
     }
 
-    // Acknowledging stops the escalation and clears the truck's alert level.
-    document.getElementById("alerts").addEventListener("click", async e => {
-      const truck = e.target.dataset && e.target.dataset.truck;
-      if (!truck) return;
-      e.target.disabled = true;
-      await fetch(`${API}/trucks/${encodeURIComponent(truck)}/ack`, { method: "POST" });
-      refresh();
-    });
-
+    let seenAlerts = null;  // ids already shown; null until the first load
     function drawAlerts(alerts) {
       const box = document.getElementById("alerts");
-      // An empty list (after /reset) must clear the old cards, not keep them.
-      if (!alerts.length) {
-        box.innerHTML = '<div class="empty">No alerts yet. Start the simulator.</div>';
-        return;
-      }
+      const fresh = new Set();
+      if (seenAlerts === null) seenAlerts = new Set(alerts.map(a => a.id));
+      for (const a of alerts) if (!seenAlerts.has(a.id)) { fresh.add(a.id); seenAlerts.add(a.id); }
+      if ([...fresh].some(id => alerts.find(a => a.id === id).severity === "high")) chime();
+      document.getElementById("stat-alerts").classList.toggle("hot", alerts.some(a => a.severity === "high" && !a.acknowledged_at));
+      if (!alerts.length) { box.innerHTML = '<div class="empty">No alerts yet. Start the simulator.</div>'; return; }
       // Keep open the evidence lists the user expanded.
       const opened = new Set([...box.querySelectorAll("details[open]")].map(d => d.dataset.id));
       box.innerHTML = alerts.map(a => `
-        <div class="alert ${esc(a.severity)}">
-          <b>${esc(a.truck_id)}</b> · ${esc(a.type.replaceAll("_", " ").toLowerCase())} · risk ${esc(a.risk_score)}
+        <div class="alert ${esc(a.severity)}${fresh.has(a.id) ? " fresh" : ""}">
+          <div class="head"><span class="badge">${esc(a.severity)}</span>
+            <button class="goto" data-goto="${esc(a.truck_id)}" title="Show on the map">${esc(a.truck_id)}</button>
+            <span class="kind">${esc(label(a.type))}</span><span class="risk">risk ${esc(a.risk_score)}</span></div>
           <div>${esc(a.explanation.split(" Evidence: ")[0])}</div>
           ${drawInvestigation(a, opened.has("ai-" + a.id))}
           ${drawActions(a)}
           ${drawEvidence(a, opened.has(String(a.id)))}
           <div class="meta">${esc(new Date(a.timestamp).toLocaleTimeString())} · ${esc((a.apis_used || []).join(", ") || "integrity checks")}</div>
         </div>`).join("");
+    }
+
+    // --- Sound on new high alerts (off until the user turns it on) ---
+    const soundBtn = document.getElementById("sound");
+    let soundOn = store.get("cs-sound") === "on";
+    let audio = null;
+    function showSound() { soundBtn.setAttribute("aria-pressed", soundOn); soundBtn.textContent = soundOn ? "Sound on" : "Sound off"; }
+    soundBtn.addEventListener("click", () => {
+      soundOn = !soundOn;
+      store.set("cs-sound", soundOn ? "on" : "off");
+      showSound();
+      if (soundOn) chime();
+    });
+    showSound();
+    function chime() {
+      if (!soundOn) return;
+      try {
+        audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+        const t0 = audio.currentTime;
+        [880, 660, 880].forEach((freq, i) => {
+          const osc = audio.createOscillator(), gain = audio.createGain();
+          osc.frequency.value = freq;
+          const t = t0 + i * 0.18;
+          gain.gain.setValueAtTime(0.0001, t);
+          gain.gain.exponentialRampToValueAtTime(0.25, t + 0.02);
+          gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
+          osc.connect(gain).connect(audio.destination);
+          osc.start(t); osc.stop(t + 0.17);
+        });
+      } catch { /* no audio available */ }
+    }
+
+    // --- Clicks ---
+    document.querySelector("aside").addEventListener("click", async e => {
+      const target = e.target.closest("[data-goto], [data-truck]");
+      if (!target) return;
+      if (target.dataset.goto) return goTo(target.dataset.goto);
+      // Acknowledging stops the escalation and clears the truck's alert level.
+      target.disabled = true;
+      await fetch(`${API}/trucks/${encodeURIComponent(target.dataset.truck)}/ack`, { method: "POST" });
+      refresh();
+    });
+
+    // --- Polling ---
+    const live = document.getElementById("live");
+    function setLive(ok) {
+      live.className = "live " + (ok ? "on" : "down");
+      live.lastElementChild.textContent = ok ? "live" : "API offline";
+    }
+
+    async function refresh() {
+      try {
+        const [trucks, alerts, stats] = await Promise.all(
+          ["/trucks", "/alerts", "/stats"].map(p => fetch(API + p).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }))
+        );
+        setLive(true);
+        if (!trucks.length) { gpsTrails.clear(); fitted = false; }  // the backend was reset
+        trucks.forEach(remember);
+        drawTrucks(trucks);
+        drawFleet(trucks);
+        drawAlerts(alerts);
+        document.getElementById("s-trucks").textContent = trucks.length;
+        document.getElementById("s-alerts").textContent = stats.alerts_raised;
+        document.getElementById("s-losses").textContent = stats.signal_losses;
+        document.getElementById("s-avoided").textContent = stats.false_alarms_avoided;
+        document.getElementById("s-notified").textContent = stats.notifications ?? 0;
+        document.getElementById("s-escalated").textContent = stats.escalations ?? 0;
+      } catch (e) {
+        setLive(false);
+        console.log("Backend not reachable yet", e);
+      }
     }
 
     refresh();
