@@ -181,7 +181,7 @@ alert fires.
 and with 0.5% of fixes landing up to 2 *r* off:
 
 - 0 high alerts;
-- 13 medium alerts, about 1.6 per truck per day;
+- 14 medium alerts, about 1.7 per truck per day;
 - 13 coverage-gap infos, none escalated.
 
 ## Final table

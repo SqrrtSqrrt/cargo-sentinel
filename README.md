@@ -76,9 +76,9 @@ Sample run:
 ```
 [tick  12] INFO   KNOWN_OUTAGE          TRK-004 lost signal inside a known Telstra outage, so no alert was raised.
 [tick  17] MEDIUM LOCATION_UNCERTAIN    TRK-002's GPS does not fully match the network position. Evidence: The network
-                                        places the truck 3.0 km from its GPS position, where up to 1.6 km would be normal; ...
+                                        places the truck 3.3 km from its GPS position, where up to 1.6 km would be normal; ...
 [tick  18] HIGH   GPS_SPOOFING          TRK-002 reports a GPS position the Telstra network does not confirm. The network
-                                        places it about 4.5 km away (network accuracy ±1.5 km) ...
+                                        places it about 5.0 km away (network accuracy ±1.5 km) ...
 [tick  25] HIGH   JAMMING_SUSPECTED     TRK-003 dropped off the network and no known outage or coverage gap explains it ...
 ```
 
@@ -203,7 +203,8 @@ cargo-sentinel/
 │   ├── Dockerfile
 │   └── requirements.txt
 ├── simulator/
-│   └── simulate.py            demo fleet, attack scenarios, noisy honest fleet
+│   ├── simulate.py            demo fleet, attack scenarios, noisy honest fleet
+│   └── pacific_highway.json   the road the trucks drive on (OpenStreetMap via OSRM)
 ├── dashboard/
 │   ├── index.html             Leaflet map and alert feed, no build step
 │   ├── basemap.json           offline map of eastern Australia (Natural Earth), under the tiles
@@ -215,6 +216,7 @@ cargo-sentinel/
 ├── scripts/
 │   ├── demo.py                `make demo`: the live demo in one command
 │   ├── build_basemap.py       rebuilds dashboard/basemap.json
+│   ├── build_route.py         rebuilds simulator/pacific_highway.json
 │   └── sandbox_check.py       answers the sandbox checklist in one run
 ├── tests/                     rules, Telstra client, attacks, full demo run, contracts
 ├── docs/

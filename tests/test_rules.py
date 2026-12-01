@@ -238,7 +238,7 @@ def test_outage_cleared_gives_15_minutes_to_reconnect():
 
 def test_coverage_gap_buys_time_then_expires():
     # Last confirmed position at the demo gap (see app/coverage.py).
-    gap = {"lat": -31.01173, "lon": 152.97916}
+    gap = {"lat": -31.10027, "lon": 152.84971}
     here = {"network_lat": gap["lat"], "network_lon": gap["lon"], "network_radius_m": 10_000}
     silent = {"connected": False, "lat": None, "lon": None, "_mock": here}
     reports = [at(0, **gap, _mock=here)] + [at(i, **silent) for i in (1, 19, 20)]
@@ -274,7 +274,7 @@ def test_integrity_checks():
 
 # --- Watchdog, reconnection, fleet consensus -------------------------------------
 
-GAP = {"lat": -31.01173, "lon": 152.97916}
+GAP = {"lat": -31.10027, "lon": 152.84971}
 AT_GAP = {"network_lat": GAP["lat"], "network_lon": GAP["lon"], "network_radius_m": 10_000}
 
 

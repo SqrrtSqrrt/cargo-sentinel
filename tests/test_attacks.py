@@ -25,7 +25,7 @@ def test_honest_fleet_raises_no_high_alert(client):
     alerts = [a for evs in events.values() for _, a, _ in evs]
     highs = [(a["truck_id"], a["type"]) for a in alerts if a["severity"] == "high"]
     assert highs == []
-    # Price of the noisy network model: 13 medium alerts over 200 truck-hours
+    # Price of the noisy network model: 14 medium alerts over 200 truck-hours
     # today (dashboard only). Fail if a change makes it much worse.
     assert sum(a["severity"] == "medium" for a in alerts) <= 20
 

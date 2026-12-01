@@ -577,12 +577,13 @@
           });
         }).catch(() => {});
       }
-      // The run is over when no truck has reported for 8 seconds.
+      // The run is over when no truck has reported for 12 seconds (the demo pauses up to
+      // ~10 s on each event, see `make demo --hold`).
       const latest = trucks.map(t => t.last_seen || "").sort().pop();
       tale.still = latest === tale.lastSeen ? tale.still + 1 : 0;
       tale.lastSeen = latest;
       const now = Date.now();
-      if (!tale.ended && tale.still >= 8 && !tale.queue.length && tale.seen.size && (!tale.current || now - tale.shownAt > 6000)) {
+      if (!tale.ended && tale.still >= 12 && !tale.queue.length && tale.seen.size && (!tale.current || now - tale.shownAt > 6000)) {
         tale.ended = true;
         const high = alerts.filter(a => a.severity === "high").length;
         tale.queue.push({ tone: "ok", tag: "RUN COMPLETE", home: true, final: true,

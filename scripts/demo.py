@@ -18,7 +18,9 @@ What it does, so the presenter doesn't have to:
 Only the standard library is used before the venv exists.
 
 Options:
-    --pace 3.0     seconds per simulated minute (default 3: the run takes 2 minutes)
+    --pace 2.0     seconds per simulated minute (default 2)
+    --hold 8.0     extra seconds after each alert or escalation, to read its caption
+                   (the first moment comes ~14 s after Enter, the run takes 2 minutes)
     --ai           let Claude run the investigations if ANTHROPIC_API_KEY is in .env
                    (needs internet; the offline playbook is the default)
     --no-browser   don't open the browser
@@ -50,6 +52,7 @@ API_PORT, DASH_PORT = 8000, 8080
 API = f"http://127.0.0.1:{API_PORT}"
 DASHBOARD = f"http://localhost:{DASH_PORT}"
 DEMO_TICKS = 40  # the story is over by tick ~31; 40 leaves time to point at it
+DEMO_EVENTS = 6  # outage, watch, spoofing, jamming and two escalations: one hold each
 LOG_DIR = Path(tempfile.gettempdir()) / "cargosentinel-demo"
 
 # Whatever .env says, the demo runs offline on the mocks, unsigned, with no webhooks.
@@ -335,8 +338,11 @@ def keep_awake() -> None:
 # --- 6. the run -----------------------------------------------------------------------
 
 
-def run_trucks(pace: float) -> None:
-    secs = round(DEMO_TICKS * pace)
+INTRO_TICKS = 10  # nothing happens before tick 12: get there quickly
+
+
+def run_trucks(pace: float, hold: float) -> None:
+    secs = round(INTRO_TICKS + (DEMO_TICKS - INTRO_TICKS) * pace + DEMO_EVENTS * hold)
     print(f"\n  {BOLD}Trucks on the road{RESET} (about {secs} s). Watch the dashboard.\n")
     sim = [
         sys.executable,
@@ -348,6 +354,12 @@ def run_trucks(pace: float) -> None:
         str(pace),
         "--ticks",
         str(DEMO_TICKS),
+        "--hold",
+        str(hold),
+        "--intro-ticks",
+        str(INTRO_TICKS),
+        "--intro-interval",
+        "1",
     ]
     try:
         res = subprocess.run(sim, cwd=ROOT)  # noqa: S603
@@ -362,7 +374,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("--pace", type=float, default=3.0, help="seconds per simulated minute")
+    parser.add_argument("--pace", type=float, default=2.0, help="seconds per simulated minute")
+    parser.add_argument("--hold", type=float, default=8.0, help="extra seconds after each event")
     parser.add_argument("--ai", action="store_true", help="Claude investigations (needs internet)")
     parser.add_argument("--no-browser", action="store_true", help="don't open the browser")
     args = parser.parse_args()
@@ -428,7 +441,7 @@ def main() -> None:
             break
         if api.poll() is not None or dash.poll() is not None:
             fail("a server stopped.", f"Logs in {LOG_DIR}. Run the command again.")
-        run_trucks(args.pace)
+        run_trucks(args.pace, args.hold)
         print(
             f"\n  {GREEN}Done.{RESET} Everything stays on the dashboard: open the alerts, the AI"
             f" investigation.\n  {BOLD}Enter{RESET} = replay from zero    "

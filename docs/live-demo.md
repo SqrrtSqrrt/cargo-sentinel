@@ -38,7 +38,8 @@ talk over it) to the laptop's desktop **and** a USB stick.
 When you reach the demo: switch to the terminal (`Cmd+Tab` / `Alt+Tab`), press
 **Enter**, switch back to the browser. Then **you don't touch anything**: the
 dashboard runs in presentation mode. A caption tells each moment as it happens,
-and the map flies to the truck concerned. The run takes 2 minutes and ends on a
+and the map flies to the truck concerned. The trucks pause about 8 seconds on
+each moment so the judges can read it. The run takes 2 minutes and ends on a
 summary card that stays on screen.
 
 The captions come from the real alerts, not a timer, so they can't get out of
@@ -46,13 +47,13 @@ step. Talk over them in your own words; don't read them.
 
 | After Enter | On screen (caption + camera) | Say (roughly) |
 |---|---|---|
-| 0:00-0:36 | 4 trucks leave Brisbane, all green. Banner: *LIVE PROTOTYPE, Telstra APIs mocked* | "Four trucks driving Brisbane to Sydney. Each one plays a scenario." |
-| ~0:36 | Zoom on **TRK-004**, blue. *FALSE ALARM AVOIDED* | "This truck just lost signal, but Telstra reports an outage right there. The network explains it, so nobody is woken up. That's the false alarm today's platforms raise." |
-| ~0:51 | Zoom on **TRK-002**. *WATCH · MEDIUM*, with the AI's first verdict | "This one's GPS stopped moving while the network sees the SIM driving on." |
-| ~0:57 | Closer on TRK-002, red, dashed trail. *HIGH ALERT · GPS SPOOFING: the network puts it 4.5 km from its GPS* | "Now it's certain: the tracker is lying, and the dashed line is where the truck really went. The AI investigator asked the network for a fresh fix and confirmed." |
-| ~1:09 | *ESCALATED*: nobody acknowledged TRK-002's alert | "Nobody acknowledged it in 5 minutes, so it went up the chain on its own." |
-| ~1:15 | Zoom on **TRK-003**, red. *HIGH ALERT · JAMMING* | "This one went silent with no outage and no dead zone to explain it. That's jamming. The dispatcher gets what to do now." |
-| ~1:30 | *ESCALATED*: TRK-003 | (Let it play, or: "Same here.") |
+| 0:00-0:14 | 4 trucks on the Pacific Highway, all green. Banner: *LIVE PROTOTYPE, Telstra APIs mocked* | "Four trucks driving Brisbane to Sydney. Each one plays a scenario." |
+| ~0:14 | Zoom on **TRK-004**, blue. *FALSE ALARM AVOIDED* | "This truck just lost signal, but Telstra reports an outage right there. The network explains it, so nobody is woken up. That's the false alarm today's platforms raise." |
+| ~0:32 | Zoom on **TRK-002**. *WATCH · MEDIUM*, with the AI's first verdict | "This one's GPS stopped moving while the network sees the SIM driving on." |
+| ~0:42 | Closer on TRK-002, red, dashed trail. *HIGH ALERT · GPS SPOOFING: the network puts it 5 km from its GPS* | "Now it's certain: the tracker is lying, and the dashed line is where the truck really went. The AI investigator asked the network for a fresh fix and confirmed." |
+| ~1:02 | *ESCALATED*: nobody acknowledged TRK-002's alert | "Nobody acknowledged it in 5 minutes, so it went up the chain on its own." |
+| ~1:12 | Zoom on **TRK-003**, red. *HIGH ALERT · JAMMING* | "This one went silent with no outage and no dead zone to explain it. That's jamming. The dispatcher gets what to do now." |
+| ~1:32 | *ESCALATED*: TRK-003 | (Let it play, or: "Same here.") |
 | ~2:10 | Back to the whole fleet. *RUN COMPLETE: The tracker can lie. The network bounds the lie.* 2 attacks caught, 1 false alarm avoided, 3 AI investigations, 2 escalations | "Two attacks caught, one false alarm avoided, every alert investigated, and nobody touched a thing." |
 
 Then back to the slides. If a judge asks, the sidebar has everything: click an

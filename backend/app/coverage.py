@@ -32,10 +32,12 @@ class CoverageGap:
 KNOWN_GAPS = [
     CoverageGap(
         name="the Pacific Highway gap south of Coffs Harbour (simulator km 420-435)",
-        lat=-31.01173,
-        lon=152.97916,
-        # Half the gap (7.5 km) plus 4.5 km: three reports at 90 km/h before it.
-        radius_m=12_000,
+        lat=-31.10027,
+        lon=152.84971,
+        # On the road the gap spans ~17 km, its ends 7.8 and 8.1 km from the centre; the
+        # core stays just inside them. The outer radius adds three reports at ~100 km/h
+        # before it (~11.3 km from the centre).
+        radius_m=13_500,
         core_radius_m=7_500,
         crossing_p95_min=12,
     ),

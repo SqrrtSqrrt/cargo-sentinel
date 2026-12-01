@@ -44,16 +44,19 @@ import bisect
 import copy
 import hashlib
 import hmac
+import json
 import math
 import random
 import time
 import zlib
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
+from pathlib import Path
 
 import httpx
 
-# (lat, lon, postcode) along the Pacific Highway
+# Towns along the Pacific Highway: (lat, lon, postcode). Route km (the unit every
+# scenario below is written in) were first measured on straight lines between them.
 ROUTE = [
     (-27.4698, 153.0251, "4000"),  # Brisbane
     (-28.0167, 153.4000, "4217"),  # Gold Coast
@@ -104,19 +107,47 @@ def _dist_km(a, b) -> float:
 SEGMENTS = [_dist_km(ROUTE[i], ROUTE[i + 1]) for i in range(len(ROUTE) - 1)]
 ROUTE_KM = sum(SEGMENTS)
 
+# The trucks drive on the real road: the Brisbane -> Sydney driving route, from
+# OpenStreetMap data via OSRM (scripts/build_route.py). Route km are stretched
+# evenly onto it (it is ~15% longer than the straight lines), so every scenario
+# keeps its place: towns, city zones, the coverage gap. A truck covering 1.5 route
+# km a minute drives ~1.7 km of road, ~100 km/h.
+ROAD = [
+    tuple(p)
+    for p in json.loads((Path(__file__).parent / "pacific_highway.json").read_text())["points"]
+]
+ROAD_CUM = [0.0]
+for _a, _b in zip(ROAD, ROAD[1:], strict=False):
+    ROAD_CUM.append(ROAD_CUM[-1] + _dist_km(_a, _b))
+ROAD_KM = ROAD_CUM[-1]
+ROAD_SCALE = ROAD_KM / ROUTE_KM
+
+
+def _road_km_of(town: tuple[float, float, str]) -> float:
+    """Road km of the point of the road closest to a town."""
+    kx, ky = 111.32 * math.cos(math.radians(town[0])), 111.32
+    best_d, best_km = math.inf, 0.0
+    for i, (a, b) in enumerate(zip(ROAD, ROAD[1:], strict=False)):
+        ax, ay = (a[1] - town[1]) * kx, (a[0] - town[0]) * ky
+        dx, dy = (b[1] - a[1]) * kx, (b[0] - a[0]) * ky
+        t = max(0.0, min(1.0, -(ax * dx + ay * dy) / ((dx * dx + dy * dy) or 1e-12)))
+        d = math.hypot(ax + t * dx, ay + t * dy)
+        if d < best_d:
+            best_d, best_km = d, ROAD_CUM[i] + t * (ROAD_CUM[i + 1] - ROAD_CUM[i])
+    return best_km
+
+
+TOWN_ROAD_KM = [_road_km_of(town) for town in ROUTE]
+
 
 def point_at(km: float) -> tuple[float, float, str]:
-    """Position `km` kilometres along the route, with the nearest town's postcode."""
-    km = min(max(km, 0), ROUTE_KM)
-    for i, seg in enumerate(SEGMENTS):
-        if km <= seg:
-            t = km / seg
-            a, b = ROUTE[i], ROUTE[i + 1]
-            postcode = a[2] if t < 0.5 else b[2]
-            return a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, postcode
-        km -= seg
-    last = ROUTE[-1]
-    return last[0], last[1], last[2]
+    """Position `km` route kilometres along the road, with the nearest town's postcode."""
+    road_km = min(max(km, 0), ROUTE_KM) * ROAD_SCALE
+    i = min(max(bisect.bisect_left(ROAD_CUM, road_km), 1), len(ROAD) - 1)
+    a, b = ROAD[i - 1], ROAD[i]
+    t = (road_km - ROAD_CUM[i - 1]) / ((ROAD_CUM[i] - ROAD_CUM[i - 1]) or 1e-9)
+    town = min(range(len(ROUTE)), key=lambda j: abs(TOWN_ROAD_KM[j] - road_km))
+    return a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, ROUTE[town][2]
 
 
 # --- "cells" network model ---------------------------------------------------
@@ -634,6 +665,9 @@ def run(
     clock: bool = True,
     loc_events: bool = False,
     loc_token: str | None = None,
+    hold: float = 0.0,
+    intro_ticks: int = 0,
+    intro_interval: float = 0.0,
 ) -> dict[str, list[tuple[int, dict, float | None]]]:
     """Drive `trucks` against a backend. Returns, per truck, (tick, alert, gap_km)
     for every new alert, gap_km being how far the claim was from the cargo.
@@ -642,6 +676,11 @@ def run(
     watchdog doesn't take the end of their script for a tracker gone silent.
     With `loc_events`, a tracker that drops off sends nothing: the network sends
     one Loss of Connectivity event instead, and the watchdog follows the silence.
+
+    For a live demo: the first `intro_ticks` go by every `intro_interval` seconds,
+    and a tick that raised an alert or an escalation is followed by `hold` more
+    seconds, so each moment can be read. Only the wall clock changes: the simulated
+    clock still moves one minute a tick, so detection is the same.
     """
     event_headers = {"Authorization": f"Bearer {loc_token}"} if loc_token else {}
     run_state: dict = {}
@@ -656,7 +695,9 @@ def run(
             )
 
     total = ticks or max(t.get("ticks", 60) for t in trucks)
+    escalations = 0
     for tick in range(total):
+        alerts_before = sum(len(v) for v in events.values())
         now = start + timedelta(minutes=tick)
         for truck in trucks:
             if ticks is None and tick >= truck.get("ticks", 60):
@@ -694,8 +735,17 @@ def run(
                 res.raise_for_status()
                 for alert in res.json()["alerts"]:
                     note(tick, alert, None)
-        if interval:
-            time.sleep(interval)
+        pause = intro_interval if tick < intro_ticks else interval
+        if hold:
+            new_escalations = client.get("/stats").json().get("escalations", 0)
+            if (
+                sum(len(v) for v in events.values()) > alerts_before
+                or new_escalations > escalations
+            ):
+                pause += hold
+            escalations = new_escalations
+        if pause:
+            time.sleep(pause)
     return events
 
 
@@ -752,6 +802,13 @@ def main() -> None:
         "--loc-events", action="store_true", help="silences as Loss of Connectivity events"
     )
     parser.add_argument("--loc-token", default=None, help="same value as LOC_WEBHOOK_TOKEN")
+    parser.add_argument(
+        "--hold", type=float, default=0.0, help="extra seconds after a tick with a new alert"
+    )
+    parser.add_argument(
+        "--intro-ticks", type=int, default=0, help="first ticks at --intro-interval"
+    )
+    parser.add_argument("--intro-interval", type=float, default=0.0, help="seconds per intro tick")
     args = parser.parse_args()
 
     trucks = (
@@ -770,6 +827,9 @@ def main() -> None:
         signing_secret=args.signing_secret,
         loc_events=args.loc_events,
         loc_token=args.loc_token,
+        hold=args.hold,
+        intro_ticks=args.intro_ticks,
+        intro_interval=args.intro_interval,
     )
     print("\nStats:", client.get("/stats").json())
     if args.report:
