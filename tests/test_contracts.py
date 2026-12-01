@@ -51,7 +51,7 @@ def test_every_alert_type_matches_alert_contract():
     assert set(schema["properties"]["type"]["enum"]) == set(agent.TEMPLATES)
 
     far = {"network_lat": -28.2, "network_lon": 153.4}
-    gap = {"network_lat": -31.01173, "network_lon": 152.97916, "network_radius_m": 10_000}
+    gap = {"network_lat": -31.10027, "network_lon": 152.84971, "network_radius_m": 10_000}
     silent = {"connected": False, "lat": None, "lon": None}
     state = rules.TruckState()
     alerts = [
@@ -66,7 +66,7 @@ def test_every_alert_type_matches_alert_contract():
         rules.check_integrity(make_position(), rules.TruckState(), "+61499999999"),
     ]
     gap_state = rules.TruckState()
-    rules.evaluate(make_position(lat=-31.01173, lon=152.97916, _mock=gap), 0, gap_state)
+    rules.evaluate(make_position(lat=-31.10027, lon=152.84971, _mock=gap), 0, gap_state)
     alerts.append(
         rules.evaluate(
             make_position(**silent, timestamp="2026-11-20T03:01:00Z", _mock=gap), 0, gap_state

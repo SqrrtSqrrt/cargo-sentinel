@@ -81,7 +81,7 @@ network accuracy, and the Telstra figures still have to be calibrated.
 | GPS spoofing | High alert in 6 min in a city (truck 4 km away) and in ~24 min in the bush (35 km), where the network is less precise |
 | Cellular jamming | On the network event, or after 4 min of silence |
 | Forged reports, SIM changes | On the first report, or on reconnection |
-| False alarms | `make honest`: 0 high alerts over 200 truck-hours of honest driving on a noisy network; 13 medium alerts (dashboard only); 13 crossings of a dead zone explained without an alert |
+| False alarms | `make honest`: 0 high alerts over 200 truck-hours of honest driving on a noisy network; 14 medium alerts (dashboard only); 13 crossings of a dead zone explained without an alert |
 | AI investigator | Confirms or escalates alerts, with no escalation on honest trucks |
 | Engineering | 184 automated tests, CI with CodeQL and secret scanning |
 

@@ -36,6 +36,6 @@ the alert text reads well in the video. On macOS, record with
   come 5 ticks after an alert, so click **Acknowledge** on TRK-003 quickly,
   or leave it to show the escalation counter going up.
 - To replay: stop `make sim`; it resets the backend when it starts again.
-- If the map tiles don't load (no internet), the alert panel still works.
+- Without internet the dashboard shows its built-in offline map (Natural Earth) instead of the OpenStreetMap tiles; everything else works.
 - Keep the video under 3 minutes, and make the first 20 seconds about the
   problem.
