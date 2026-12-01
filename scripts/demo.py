@@ -10,7 +10,8 @@ What it does, so the presenter doesn't have to:
        offline AI playbook, whatever .env says (no network, no keys, same run
        every time)
     4. checks the API answers, warns if the map tiles can't load (no internet)
-    5. opens the dashboard in the browser, empty
+    5. opens the dashboard in the browser, empty, in presentation mode: a caption
+       tells each moment of the story and the map flies to the truck
     6. waits: Enter starts the trucks, Enter again replays from zero, q quits
     7. stops everything on exit, Ctrl+C included
 
@@ -412,7 +413,8 @@ def main() -> None:
     if post(f"{API}/reset") != 200:
         fail("the API did not reset.")
     if not args.no_browser:
-        webbrowser.open(f"{DASHBOARD}/?v={int(time.time())}")  # never a cached old page
+        # ?present: story captions and camera; ?v: never a cached old page
+        webbrowser.open(f"{DASHBOARD}/?present&v={int(time.time())}")
     print(
         f"\n  Dashboard open and empty. Put it full screen, zoom 125%.\n"
         f"  {BOLD}Enter{RESET} = start the trucks    {BOLD}q{RESET} + Enter = quit\n"
