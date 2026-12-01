@@ -24,8 +24,9 @@ talk over it) to the laptop's desktop **and** a USB stick.
    Focus assist).
 2. Run `make demo` (or `py scripts\demo.py`). Every line must say **OK**. It frees
    the ports, ignores whatever `.env` says, and runs offline on the mocked APIs.
-   - `!! no internet`: the map background won't load, the alerts still do.
-     Switch to the phone's hotspot if you can.
+   - `!! no internet`: the dashboard shows its built-in offline map (coast,
+     roads, towns) instead of the detailed one. Everything else works the same.
+     Switch to the phone's hotspot only if you want the detailed map.
    - `PROBLEM:` on screen: don't debug. Use the backup video (below).
 3. The browser opens the dashboard, empty. Put it full screen (macOS
    `Ctrl+Cmd+F`, Windows `F11`) and zoom to 125% (`Cmd/Ctrl` and `+`).
@@ -35,17 +36,17 @@ talk over it) to the laptop's desktop **and** a USB stick.
 ## During the pitch
 
 When you reach the demo: switch to the terminal (`Cmd+Tab` / `Alt+Tab`), press
-**Enter**, switch back to the browser. The run takes about 80 seconds and
+**Enter**, switch back to the browser. The run takes 2 minutes and
 **everything stays on screen afterwards**, so you never have to keep up with it.
 
 | After Enter | On screen | Say (roughly) |
 |---|---|---|
-| 0:00-0:24 | 4 trucks leave Brisbane, all green | "Four trucks driving Brisbane to Sydney. Each one plays a scenario. The Telstra APIs are mocked to their documented contracts." |
-| ~0:24 | **TRK-004** turns blue: known outage. *False alarms avoided* goes to 1 | "This truck just lost signal, but Telstra reports an outage right there. The network explains it, so nobody is woken up. That's the false alarm today's platforms raise." |
-| ~0:34-0:36 | **TRK-002**: medium *location uncertain*, then **high** *GPS spoofing* | "This one's GPS is frozen while the network sees the SIM driving away. Medium first, then high once the evidence adds up." |
-| ~0:50 | **TRK-003**: high *jamming suspected* | "This truck went silent with no outage and no dead zone to explain it. That's jamming." |
-| ~0:46 and ~1:00 | *Escalated, no ack* counts up | "Nobody acknowledged within 5 minutes, so it's escalated automatically." |
-| ~1:10 | TRK-003 reconnects and shows *all good* in the fleet list; its alert stays | (Nothing to say. If asked: the alert stays until a dispatcher acknowledges it.) |
+| 0:00-0:36 | 4 trucks leave Brisbane, all green | "Four trucks driving Brisbane to Sydney. Each one plays a scenario. The Telstra APIs are mocked to their documented contracts." |
+| ~0:36 | **TRK-004** turns blue: known outage. *False alarms avoided* goes to 1 | "This truck just lost signal, but Telstra reports an outage right there. The network explains it, so nobody is woken up. That's the false alarm today's platforms raise." |
+| ~0:51-0:54 | **TRK-002**: medium *location uncertain*, then **high** *GPS spoofing* | "This one's GPS is frozen while the network sees the SIM driving away. Medium first, then high once the evidence adds up." |
+| ~1:15 | **TRK-003**: high *jamming suspected* | "This truck went silent with no outage and no dead zone to explain it. That's jamming." |
+| ~1:09 and ~1:30 | *Escalated, no ack* counts up | "Nobody acknowledged within 5 minutes, so it's escalated automatically." |
+| ~1:45 | TRK-003 reconnects and shows *all good* in the fleet list; its alert stays | (Nothing to say. If asked: the alert stays until a dispatcher acknowledges it.) |
 | after the run | Click the **TRK-002** button on its alert: the map flies to it. Open **Steps** under *AI investigation* and **Evidence** | "An AI investigator checks every alert with the network APIs: a fresh network fix, outages, the SIM, nearby trucks. Every step is logged. It can escalate an alert, never silence one." |
 
 Then back to the slides.

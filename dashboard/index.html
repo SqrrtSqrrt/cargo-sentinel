@@ -4,7 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CargoSentinel</title>
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <!-- Leaflet 1.9.4, served locally so the demo works offline (vendor/leaflet/LICENSE) -->
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
   <style>
     :root {
       --ink: #2c2c2a; --muted: #6f6e69; --line: #e4e2da; --paper: #f7f6f2; --card: #fff;
@@ -12,7 +13,10 @@
     }
     * { box-sizing: border-box; }
     body { margin: 0; font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; color: var(--ink); background: var(--paper); display: grid; grid-template-columns: 1fr 400px; height: 100vh; }
-    #map { height: 100vh; background: #e9e7e0; }
+    #map { height: 100vh; background: #cfe1e8; }  /* sea, under the offline map */
+    .place { background: none; border: 0; }
+    .place span { display: block; transform: translate(-50%, -50%); font-size: 11px; color: #5f5e58; white-space: nowrap; text-shadow: 0 0 3px #fff, 0 0 3px #fff; }
+    .place.big span { font-size: 13px; font-weight: 700; color: #3d3c38; }
     .nomap { display: grid; place-items: center; height: 100%; color: var(--muted); font-size: 14px; }
     aside { overflow-y: auto; border-left: 1px solid var(--line); background: var(--card); }
     header { position: sticky; top: 0; z-index: 2; background: var(--card); padding: 16px 20px 12px; border-bottom: 1px solid var(--line); }
@@ -65,12 +69,12 @@
 
     /* Map markers */
     .truck-icon { background: none; border: 0; }
-    .truck-pin { display: flex; align-items: center; gap: 4px; transform: translate(-14px, -14px); }
-    .truck-pin .disc { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; background: var(--c); border: 2px solid #fff; box-shadow: 0 1px 4px #0005; }
+    .truck-pin { display: flex; align-items: center; gap: 4px; transform: translate(-17px, -17px); }
+    .truck-pin .disc { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: var(--c); border: 2px solid #fff; box-shadow: 0 1px 4px #0005; }
     .truck-pin.untrusted .disc { background: #fff; border: 2px dashed var(--c); }
     .truck-pin.untrusted svg { fill: var(--c); }
     .truck-pin.silent .disc { opacity: .55; }
-    .truck-pin svg { width: 16px; height: 16px; fill: #fff; }
+    .truck-pin svg { width: 24px; height: 24px; fill: #fff; }
     .truck-pin .tag { font-size: 11px; font-weight: 700; padding: 1px 5px; border-radius: 4px; background: #fffe; color: var(--ink); box-shadow: 0 1px 3px #0003; white-space: nowrap; }
     .truck-pin.alerting .disc { animation: pulse 1.4s ease-out infinite; }
     @keyframes pulse { 0% { box-shadow: 0 0 0 0 var(--c); } 100% { box-shadow: 0 0 0 14px #0000; } }
@@ -120,7 +124,7 @@
     </section>
   </aside>
 
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="vendor/leaflet/leaflet.js"></script>
   <script>
     // The dashboard only talks to the backends listed here; ?api= picks one of
     // them. A link with ?api=https://elsewhere must not point it at someone
@@ -134,7 +138,13 @@
       LOCATION_UNCERTAIN: "#ba7517", LOCATION_UNVERIFIABLE: "#ba7517", KNOWN_OUTAGE: "#378add", COVERAGE_GAP: "#378add",
     };
     const HIGH = new Set(["GPS_SPOOFING", "JAMMING_SUSPECTED", "REPORT_INTEGRITY", "DEVICE_TAMPERING"]);
-    const TRUCK_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 6h12v9H2zM14 9h4l3 3v3h-7zM6 19a2 2 0 1 1 0-4 2 2 0 0 1 0 4zm11 0a2 2 0 1 1 0-4 2 2 0 0 1 0 4z"/></svg>';
+    // Semi-trailer truck, side view, facing right: trailer, cab with its window cut out, wheels with hubs.
+    const TRUCK_SVG = '<svg viewBox="0 1.3 32 32" aria-hidden="true">'
+      + '<rect x="2" y="8" width="17" height="12" rx="1.5"/>'
+      + '<path fill-rule="evenodd" d="M20.5 11h5.2c.6 0 1.1.3 1.4.8l2.4 3.6c.3.4.5.9.5 1.4V20h-9.5zM22 12.5h3.4l2 3H22z"/>'
+      + '<rect x="2" y="20.6" width="28" height="1.6" rx=".6"/>'
+      + '<path fill-rule="evenodd" d="M4.4 24a2.6 2.6 0 1 0 5.2 0a2.6 2.6 0 1 0-5.2 0zM6 24a1 1 0 1 0 2 0a1 1 0 1 0-2 0zM10.4 24a2.6 2.6 0 1 0 5.2 0a2.6 2.6 0 1 0-5.2 0zM12 24a1 1 0 1 0 2 0a1 1 0 1 0-2 0zM22.9 24a2.6 2.6 0 1 0 5.2 0a2.6 2.6 0 1 0-5.2 0zM24.5 24a1 1 0 1 0 2 0a1 1 0 1 0-2 0z"/>'
+      + '</svg>';
     const GPS_TRAIL_MAX = 180;
 
     // Everything from the API is escaped before it goes into HTML.
@@ -145,11 +155,46 @@
       set(k, v) { try { localStorage.setItem(k, v); } catch { /* private mode: not remembered */ } },
     };
 
+    // Offline map of eastern Australia (basemap.json, Natural Earth, public domain), drawn
+    // under the online tiles: they cover it when they load, and without internet it is
+    // the map. OpenStreetMap's tile policy forbids downloading tiles for offline use.
+    async function drawBasemap(map) {
+      map.createPane("base").style.zIndex = 150;  // below the tiles (200)
+      let base;
+      try {
+        const res = await fetch("basemap.json", { cache: "no-cache" });
+        if (!res.ok) return;
+        base = await res.json();
+      } catch { return; }
+      const opts = { pane: "base", interactive: false };
+      L.geoJSON(base.land, { ...opts, style: { color: "#b9b6a8", weight: 1, fillColor: "#f2efe6", fillOpacity: 1 } }).addTo(map);
+      L.geoJSON(base.states, { ...opts, style: { color: "#a9a59a", weight: 1, dashArray: "4 3" } }).addTo(map);
+      L.geoJSON(base.roads, {
+        ...opts,
+        style: f => f.properties.major
+          ? { color: "#e2b866", weight: 1.8, opacity: 0.9 }
+          : { color: "#e6dcc4", weight: 1, opacity: 0.9 },
+      }).addTo(map);
+      const place = (f, big) => L.marker([f.geometry.coordinates[1], f.geometry.coordinates[0]], {
+        pane: "base", interactive: false, keyboard: false,
+        icon: L.divIcon({ className: big ? "place big" : "place", iconSize: [0, 0], html: `<span>${esc(f.properties.name)}</span>` }),
+      });
+      L.layerGroup(base.places.features.filter(f => f.properties.rank <= 4).map(f => place(f, true))).addTo(map);
+      const towns = L.layerGroup(base.places.features.filter(f => f.properties.rank > 4).map(f => place(f, false)));
+      const showTowns = () => map.getZoom() >= 8 ? towns.addTo(map) : towns.remove();
+      map.on("zoomend", showTowns);
+      showTowns();
+      map.attributionControl.addAttribution("Offline map: Natural Earth");
+    }
+
     // --- Map (optional: if Leaflet fails to load, the sidebar still updates) ---
     let map = null, layer = null, fitted = false;
     if (window.L) {
       map = L.map("map", { zoomControl: true }).setView([-30.6, 152.8], 6);
-      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { attribution: "© OpenStreetMap" }).addTo(map);
+      drawBasemap(map);
+      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+      }).addTo(map);
       layer = L.layerGroup().addTo(map);
       const legend = L.control({ position: "bottomleft" });
       legend.onAdd = () => {

@@ -205,18 +205,24 @@ cargo-sentinel/
 ├── simulator/
 │   └── simulate.py            demo fleet, attack scenarios, noisy honest fleet
 ├── dashboard/
-│   └── index.html             Leaflet map and alert feed, no build step
+│   ├── index.html             Leaflet map and alert feed, no build step
+│   ├── basemap.json           offline map of eastern Australia (Natural Earth), under the tiles
+│   └── vendor/leaflet/        Leaflet 1.9.4 as published, so the demo works offline
 ├── contracts/
 │   ├── position.schema.json   what the simulator sends
 │   ├── connectivity-event.schema.json  Loss of Connectivity events
 │   └── alert.schema.json      what the dashboard reads
 ├── scripts/
+│   ├── demo.py                `make demo`: the live demo in one command
+│   ├── build_basemap.py       rebuilds dashboard/basemap.json
 │   └── sandbox_check.py       answers the sandbox checklist in one run
 ├── tests/                     rules, Telstra client, attacks, full demo run, contracts
 ├── docs/
 │   ├── threat-model.md        attacks, measured delays, limits
 │   ├── sandbox-checklist.md   what to verify in the Telstra sandbox
 │   ├── pitch-slide.md         the "limits" slide for the pitch
+│   ├── live-demo.md           presenter's sheet for the live demo
+│   ├── qa-prep.md             answers to likely judge questions
 │   └── architecture.svg       Signal → Insight → Decision → Action, with the APIs
 ├── .github/                   CI, security scans, Claude review, templates
 ├── docker-compose.yml

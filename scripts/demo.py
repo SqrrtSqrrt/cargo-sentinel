@@ -17,7 +17,7 @@ What it does, so the presenter doesn't have to:
 Only the standard library is used before the venv exists.
 
 Options:
-    --pace 2.0     seconds per simulated minute (default 2: the story takes ~1 min)
+    --pace 3.0     seconds per simulated minute (default 3: the run takes 2 minutes)
     --ai           let Claude run the investigations if ANTHROPIC_API_KEY is in .env
                    (needs internet; the offline playbook is the default)
     --no-browser   don't open the browser
@@ -361,7 +361,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("--pace", type=float, default=2.0, help="seconds per simulated minute")
+    parser.add_argument("--pace", type=float, default=3.0, help="seconds per simulated minute")
     parser.add_argument("--ai", action="store_true", help="Claude investigations (needs internet)")
     parser.add_argument("--no-browser", action="store_true", help="don't open the browser")
     args = parser.parse_args()
@@ -403,16 +403,16 @@ def main() -> None:
         + ("Claude if ANTHROPIC_API_KEY is in .env, else offline" if args.ai else "offline")
     )
     if internet_ok():
-        ok("internet OK, the map will load")
+        ok("internet OK, the detailed map will load")
     else:
-        warn("no internet: the map background won't load (alerts still work).")
-        warn("Use the phone's hotspot if you can.")
+        warn("no internet: the built-in offline map is shown instead of the detailed one.")
+        warn("Everything else works. Use the phone's hotspot if you want the detailed map.")
     keep_awake()
 
     if post(f"{API}/reset") != 200:
         fail("the API did not reset.")
     if not args.no_browser:
-        webbrowser.open(DASHBOARD)
+        webbrowser.open(f"{DASHBOARD}/?v={int(time.time())}")  # never a cached old page
     print(
         f"\n  Dashboard open and empty. Put it full screen, zoom 125%.\n"
         f"  {BOLD}Enter{RESET} = start the trucks    {BOLD}q{RESET} + Enter = quit\n"
