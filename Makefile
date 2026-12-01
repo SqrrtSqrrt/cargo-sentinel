@@ -1,4 +1,4 @@
-.PHONY: help setup run sim attacks honest dashboard test lint format check docker-up docker-down clean
+.PHONY: help setup demo run sim attacks honest dashboard test lint format check docker-up docker-down clean
 
 PY ?= python3
 VENV := .venv
@@ -14,6 +14,9 @@ setup:  ## Create the venv, install everything, install git hooks
 	$(BIN)/pre-commit install
 	@test -f .env || cp .env.example .env
 	@echo "Ready. Activate with: source $(VENV)/bin/activate"
+
+demo:  ## The live demo in one command: API, dashboard, browser, trucks on Enter
+	$(PY) scripts/demo.py
 
 run:  ## Start the API on http://localhost:8000
 	cd backend && ../$(BIN)/uvicorn app.main:app --reload --port 8000

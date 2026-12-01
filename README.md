@@ -109,6 +109,8 @@ make sim         # starts the trucks
 
 Watch the trucks move on the map and the alerts come in on the right.
 
+For a live pitch, `make demo` (Windows: `py scripts\demo.py`) does all of that in one terminal: it installs on the first run, frees the ports, starts the API and the dashboard on the mocks whatever `.env` says, opens the browser, and starts the trucks when you press Enter. The presenter's sheet is [docs/live-demo.md](docs/live-demo.md), and the Q&A prep is [docs/qa-prep.md](docs/qa-prep.md).
+
 On Windows without `make`, one command sets up the venv on the first run, opens the API and the dashboard in two windows, and runs the simulator (extra arguments go to the simulator):
 
 ```powershell
